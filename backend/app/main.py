@@ -8217,6 +8217,10 @@ from .redis_maintenance import install as install_redis_maintenance
 
 redis_maintenance = install_redis_maintenance(globals())
 
+from .ndi_connector import install as install_ndi_connector
+
+ndi_connector = install_ndi_connector(globals())
+
 if engine.dialect.name == "dm":
     # Workers import the same mappings without running FastAPI's startup hooks.
     from .database_dameng import prepare_metadata
