@@ -124,8 +124,14 @@ def verify_signature(
         if (san.get_values_for_type(x509.UniformResourceIdentifier) != [connector_uri(connector_id)]
                 or ExtendedKeyUsageOID.CLIENT_AUTH not in usage):
             raise ValueError("证书未授权当前连接器")
+        verify_key_signature(cert.public_key(), payload, signature)
+    except (InvalidSignature, UnsupportedAlgorithm, x509.ExtensionNotFound) as exc:
+        raise ValueError("连接器身份或心跳签名不匹配") from exc
+
+
+def verify_key_signature(key, payload: bytes, signature: str) -> None:
+    try:
         raw_signature = base64.b64decode(signature, validate=True)
-        key = cert.public_key()
         check_key(key)
         if isinstance(key, rsa.RSAPublicKey):
             key.verify(raw_signature, payload, padding.PSS(
@@ -133,8 +139,8 @@ def verify_signature(
             ), hashes.SHA256())
         else:
             key.verify(raw_signature, payload, ec.ECDSA(hashes.SHA256()))
-    except (InvalidSignature, UnsupportedAlgorithm, Base64Error, x509.ExtensionNotFound) as exc:
-        raise ValueError("连接器身份或心跳签名不匹配") from exc
+    except (InvalidSignature, UnsupportedAlgorithm, Base64Error) as exc:
+        raise ValueError("连接器签名不匹配") from exc
 
 
 def create_crl(

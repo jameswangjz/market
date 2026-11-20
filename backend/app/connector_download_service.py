@@ -40,6 +40,8 @@ from fastapi import FastAPI, Form, HTTPException
 from starlette.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from .connector_endpoint import EndpointChallenge, sign_challenge
+
 CHUNK_SIZE = 64 * 1024
 
 
@@ -127,6 +129,12 @@ def create_app(*, market_node=None, connector_uuid=None, key_path=None,
             if attempt < 2:
                 time.sleep(0.1 * (2 ** attempt))
         raise RuntimeError("Download receipt delivery failed") from None
+
+    @app.post("/identity-challenge")
+    def identity_challenge(body: EndpointChallenge):
+        if str(body.connector_id) != connector_id:
+            raise HTTPException(404, "Connector identity not found")
+        return {"connector_id": connector_id, "signature": sign_challenge(key, body)}
 
     @app.post("/download")
     def download(grant: str = Form(...)):

@@ -1,6 +1,7 @@
 """Verify connector enrollment and revocation through Market's real HTTP routes."""
 
 import base64
+import importlib
 import os
 import tempfile
 import unittest
@@ -42,7 +43,10 @@ class ConnectorHTTPTests(unittest.TestCase):
         csr = self.csr(self.key)
         self.body = dict(enterprise_id="provider_tenant", name="试验连接器", csr_pem=csr,
                          heartbeat_interval_seconds=5, missed_heartbeat_limit=3,
-                         prior_registration_cleared=True)
+                         prior_registration_cleared=True, api_url="https://provider.example.test/connector",
+                         network_join_type=3)
+        self.endpoint_module = importlib.import_module(f"{self.m.__package__}.connector_endpoint")
+        self.verify_endpoint = self.enterContext(patch.object(self.endpoint_module, "verify_endpoint"))
 
     def write_ca(self, key):
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Isolated test CA")])
@@ -99,6 +103,61 @@ class ConnectorHTTPTests(unittest.TestCase):
         result = self.request("POST", path + "/reject", "ops", json={"reason": "原注册地待人工确认"})
         self.assertEqual(result["status"], "rejected")
         self.request("POST", path + "/approve", "ops", 409)
+
+    def test_network_fields_and_proof_approval(self):
+        path = "/api/ndi/connectors"
+        for field in ("api_url", "network_join_type"):
+            bad = {key: value for key, value in self.body.items() if key != field}
+            self.request("POST", path, "provider", 422, json=bad)
+        for bad in ({"api_url": "http://provider.example.test"},
+                    {"api_url": "https://secret@provider.example.test"},
+                    {"server_url": "http://provider.example.test"}, {"network_join_type": 6}):
+            self.request("POST", path, "provider", 422, json=self.body | bad)
+        self.body["server_url"] = "https://provider.example.test/portal"
+        item = self.request("POST", path, "provider", 201, json=self.body)
+        connector = path + "/" + item["id"]
+        self.assertEqual(item["api_url"], self.body["api_url"])
+        self.assertEqual(item["server_url"], self.body["server_url"])
+        self.assertEqual(item["network_join_type"], 3)
+        self.assertIsNone(item["network_verified_at"])
+        self.request("POST", connector + "/verify-network", "provider", 403)
+        self.verify_endpoint.side_effect = self.endpoint_module.EndpointVerificationError("证书身份验证失败")
+        self.request("POST", connector + "/approve", "ops", 409)
+        self.assertEqual(self.request("GET", path, "ops")["items"][0]["status"], "pending_review")
+        self.verify_endpoint.side_effect = None
+        checked = self.request("POST", connector + "/verify-network", "platform")
+        self.assertIsNotNone(checked["network_verified_at"])
+        self.assertEqual(checked["status"], "pending_review")
+        updated = self.request("PUT", connector + "/network?enterprise_id=provider_tenant", "provider",
+                               json={"api_url": "https://provider.example.test/alternate", "network_join_type": 5})
+        self.assertEqual(updated["network_join_type"], 5)
+        self.assertIsNone(updated["network_verified_at"])
+        self.assertIsNone(updated["server_url"])
+        approved = self.request("POST", connector + "/approve", "ops")
+        self.assertIsNotNone(approved["network_verified_at"])
+        self.assertEqual(self.verify_endpoint.call_args.args[0], updated["api_url"])
+        self.request("PUT", connector + "/network?enterprise_id=provider_tenant", "provider", 409,
+                     json={"api_url": "https://provider.example.test", "network_join_type": 1})
+
+    def test_already_approved_connector_keeps_heartbeat_when_metadata_missing(self):
+        path = self.enroll()
+        self.request("POST", path + "/approve", "ops")
+        connector_id = path.rsplit("/", 1)[1]
+        with self.m.SessionLocal() as db:
+            db.get(self.m.ndi_connector["model"], connector_id).network = None
+            db.commit()
+        self.assertEqual(self.client.post(path + "/heartbeat", json=self.heartbeat_body(path)).status_code, 200)
+        original = self.request("GET", "/api/ndi/connectors", "ops")["items"][0]
+        self.assertTrue(original["online"])
+        self.assertIsNone(original["api_url"])
+        args = {"api_url": "https://provider.example.test/once", "network_join_type": 2}
+        self.request("PUT", path + "/network?enterprise_id=provider_tenant", "outsider", 403, json=args)
+        updated = self.request("PUT", path + "/network?enterprise_id=provider_tenant", "provider", json=args)
+        self.assertTrue(updated["online"])
+        self.assertIsNone(updated["network_verified_at"])
+        checked = self.request("POST", path + "/verify-network", "ops")
+        self.assertEqual(checked["status"], "approved")
+        self.assertIsNotNone(checked["network_verified_at"])
 
     def test_approval_heartbeat_replay_timeout_and_emergency_crl(self):
         path = self.enroll()

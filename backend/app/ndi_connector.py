@@ -6,19 +6,35 @@ from typing import Annotated
 
 from cryptography.hazmat.primitives import hashes, serialization
 from fastapi import Depends, HTTPException, Response
-from pydantic import BaseModel, Field, StrictBool, StringConstraints
-from sqlalchemy import BigInteger, DateTime, Integer, String, Text, select, update
+from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
-from . import connector_pki
+from . import connector_endpoint, connector_pki
 
 OPERATORS = {"super_admin", "platform_operator"}
 TrimmedName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 ReviewReason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
-class Enrollment(BaseModel):
+class NetworkRegistration(BaseModel):
+    api_url: str = Field(min_length=1, max_length=256)
+    network_join_type: int = Field(strict=True, ge=1, le=5)
+    server_url: str | None = Field(default=None, max_length=50)
+
+    @field_validator("api_url", "server_url")
+    @classmethod
+    def https_service_url(cls, value, info):
+        if info.field_name == "server_url" and value in ("", None):
+            return None
+        url = connector_endpoint.normalize_https_url(value)
+        if len(url) > (256 if info.field_name == "api_url" else 50):
+            raise ValueError("HTTPS 地址超过允许长度")
+        return url
+
+
+class Enrollment(NetworkRegistration):
     enterprise_id: str = Field(min_length=1, max_length=36)
     name: TrimmedName
     csr_pem: str = Field(min_length=1, max_length=8192)
@@ -74,13 +90,38 @@ def install(ns):
         decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
         revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
         decision_reason: Mapped[str | None] = mapped_column(Text)
+        network = relationship("ConnectorNetwork", uselist=False, cascade="all, delete-orphan")
+
+    class ConnectorNetwork(Base):
+        __tablename__ = "ndi_connector_networks"
+        connector_id: Mapped[str] = mapped_column(ForeignKey("ndi_connectors.id", ondelete="CASCADE"), primary_key=True)
+        api_url: Mapped[str] = mapped_column(String(256))
+        network_join_type: Mapped[int] = mapped_column(Integer)
+        server_url: Mapped[str | None] = mapped_column(String(50))
+        verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    def network_fields(row):
+        network = row.network
+        return {"api_url": network.api_url if network else None,
+                "network_join_type": network.network_join_type if network else None,
+                "server_url": network.server_url if network else None,
+                "network_verified_at": utc(network.verified_at) if network and network.verified_at else None}
+
+    def check_network(row, csr):
+        if row.network is None:
+            raise HTTPException(409, "请补齐连接器网络登记信息后核验")
+        try:
+            connector_endpoint.verify_endpoint(row.network.api_url, row.id, csr.public_key())
+        except connector_endpoint.EndpointVerificationError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     def require_operator(user) -> None:
         if user.platform_role not in OPERATORS:
             raise HTTPException(403, "仅平台管理员和平台运营人员可办理连接器审核")
 
-    def record(db, connector_id, *, enterprise_id=None):
-        row = db.get(Connector, str(connector_id))
+    def record(db, connector_id, *, enterprise_id=None, lock=False):
+        stmt = select(Connector).where(Connector.id == str(connector_id))
+        row = db.scalar(stmt.with_for_update() if lock else stmt)
         if not row or (enterprise_id is not None and row.enterprise_id != enterprise_id):
             raise HTTPException(404, "连接器不存在")
         return row
@@ -104,6 +145,7 @@ def install(ns):
             "decided_at": row.decided_at, "revoked_at": row.revoked_at,
             "decision_reason": row.decision_reason,
             "certificate_expires_at": row.certificate_expires_at,
+            **network_fields(row),
         }
 
     def issuer_at(at):
@@ -133,6 +175,8 @@ def install(ns):
             csr_pem=body.csr_pem, public_key_hash=fingerprint, status="pending_review",
             heartbeat_interval_seconds=body.heartbeat_interval_seconds,
             missed_heartbeat_limit=body.missed_heartbeat_limit, created_at=now(),
+            network=ConnectorNetwork(api_url=body.api_url, network_join_type=body.network_join_type,
+                                     server_url=body.server_url),
         )
         db.add(row)
         try:
@@ -142,7 +186,7 @@ def install(ns):
             raise HTTPException(409, "该公钥已提交，请使用本连接器的现有申请") from exc
         audit(db, user.id, "ndi_connector_enroll", "ndi_connector", row.id, category="ops",
               tenant_id=row.enterprise_id,
-              after={"status": row.status, "prior_registration_cleared_declared": True})
+              after={"status": row.status, "prior_registration_cleared_declared": True, **network_fields(row)})
         ns["notify_business_event"](
             db, "接入连接器待审核", f"连接器“{row.name}”已提交审批。",
             "ndi_connector", row.id, event_key=f"ndi:connector-enroll:{row.id}",
@@ -154,7 +198,7 @@ def install(ns):
     @app.get("/api/ndi/connectors")
     def list_connectors(enterprise_id: str = "", limit: int = 50, offset: int = 0,
                         user=Depends(current_user), db=Depends(db_session)):
-        query = select(Connector)
+        query = select(Connector).options(selectinload(Connector.network))
         if user.platform_role not in OPERATORS | {"delivery_monitor"} or enterprise_id:
             if user.platform_role not in OPERATORS | {"delivery_monitor"}:
                 require_enterprise_scope(db, user, enterprise_id)
@@ -163,15 +207,52 @@ def install(ns):
             max(0, offset)).limit(max(1, min(limit, 100)))).all()
         return {"items": [view(row) for row in rows]}
 
+    @app.put("/api/ndi/connectors/{connector_id}/network")
+    def update_network(connector_id: uuid.UUID, body: NetworkRegistration, enterprise_id: str,
+                       user=Depends(current_user), db=Depends(db_session)):
+        require_enterprise_scope(db, user, enterprise_id)
+        row = record(db, connector_id, enterprise_id=enterprise_id, lock=True)
+        unverified = row.network is None or row.network.verified_at is None
+        if row.status != "pending_review" and not (row.status == "approved" and unverified):
+            raise HTTPException(409, "仅待审核申请或网络未核验的已批准连接器可补录")
+        before = network_fields(row)
+        if row.network is None:
+            row.network = ConnectorNetwork(**body.model_dump())
+        else:
+            for field, value in body.model_dump().items():
+                setattr(row.network, field, value)
+            row.network.verified_at = None
+        audit(db, user.id, "ndi_connector_update_network", "ndi_connector", row.id, category="ops",
+              tenant_id=row.enterprise_id, before=before, after=network_fields(row))
+        db.commit()
+        return view(row)
+
+    @app.post("/api/ndi/connectors/{connector_id}/verify-network")
+    def verify_network(connector_id: uuid.UUID, user=Depends(current_user), db=Depends(db_session)):
+        require_operator(user)
+        row = record(db, connector_id, lock=True)
+        if row.status not in {"pending_review", "approved"}:
+            raise HTTPException(409, "仅待审核或已批准的连接器可核验接口")
+        csr, _ = connector_pki.read_request(row.csr_pem)
+        check_network(row, csr)
+        before = network_fields(row)
+        row.network.verified_at = now()
+        audit(db, user.id, "ndi_connector_verify_network", "ndi_connector", row.id, category="ops",
+              tenant_id=row.enterprise_id, before=before, after=network_fields(row))
+        db.commit()
+        return view(row)
+
     @app.post("/api/ndi/connectors/{connector_id}/approve")
     def approve(connector_id: uuid.UUID, user=Depends(current_user), db=Depends(db_session)):
         require_operator(user)
-        row = record(db, connector_id)
+        row = record(db, connector_id, lock=True)
         if row.status != "pending_review":
             raise HTTPException(409, "仅待审核的连接器可签发证书")
         at = now()
         issuer = issuer_at(at)
         csr, _ = connector_pki.read_request(row.csr_pem)
+        check_network(row, csr)
+        row.network.verified_at = now()
         try:
             cert = connector_pki.issue_certificate(issuer, csr, row.id, at)
         except connector_pki.IssuerUnavailable as exc:
@@ -182,7 +263,8 @@ def install(ns):
                    certificate_expires_at=cert.not_valid_after_utc,
                    issuer_fingerprint=issuer.fingerprint(hashes.SHA256()).hex())
         audit(db, user.id, "ndi_connector_approve", "ndi_connector", row.id, category="ops",
-              tenant_id=row.enterprise_id, before={"status": "pending_review"}, after={"status": "approved"})
+              tenant_id=row.enterprise_id, before={"status": "pending_review"},
+              after={"status": "approved", **network_fields(row)})
         db.commit()
         return view(row)
 
@@ -268,4 +350,4 @@ def install(ns):
             raise HTTPException(503, "连接器签名密钥不可用") from exc
         return Response(encoded, media_type="application/pkix-crl", headers={"Cache-Control": "no-store"})
 
-    return {"model": Connector}
+    return {"model": Connector, "network_model": ConnectorNetwork}

@@ -223,3 +223,20 @@ def test_empty_source_receipt(setup_service):
         assert client.post("/download", data={"grant": "secret"}).content == b""
     assert calls[-1][0] == "receipt"
     assert calls[-1][1]["size"] == 0
+
+
+def test_connector_signs_only_its_own_identity_challenge(setup_service):
+    from app.connector_endpoint import EndpointChallenge, challenge_payload
+    from app.connector_pki import verify_key_signature
+
+    *_, options = setup_service
+    challenge = EndpointChallenge(connector_id=options["connector_uuid"], nonce="5" * 64)
+    body = challenge.model_dump(mode="json")
+    key = serialization.load_pem_private_key(options["key_path"].read_bytes(), password=None)
+    with TestClient(create_app(**options)) as client:
+        response = client.post("/identity-challenge", json=body)
+        assert response.status_code == 200
+        assert response.json()["connector_id"] == body["connector_id"]
+        verify_key_signature(key.public_key(), challenge_payload(challenge), response.json()["signature"])
+        assert client.post("/identity-challenge", json=body | {"connector_id": str(uuid.uuid4())}).status_code == 404
+        assert client.post("/identity-challenge", json=body | {"nonce": "other"}).status_code == 422
