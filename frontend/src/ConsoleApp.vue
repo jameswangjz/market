@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import axios from "axios";
+import ConnectorEnrollment from "./ConnectorEnrollment.vue";
+import { connectorAccess } from "./connectorEnrollment.js";
 import ConnectorResourceSettings from "./ConnectorResourceSettings.vue";
 import { canConfigureConnectorResources } from "./connectorResources.js";
 import ConnectorDelivery from "./ConnectorDelivery.vue";
@@ -111,6 +113,8 @@ const token = ref(localStorage.getItem("market_token") || "");
 const user = ref(null);
 const enterprise = ref(null);
 const businessView = ref("provider");
+const showConnectorEnrollment = ref(false);
+watch(() => [user.value?.id, enterprise.value?.id, businessView.value, user.value?.platform_role], () => { showConnectorEnrollment.value = false; });
 const messageScope = computed(() => notificationScope(user.value, enterprise.value, businessView.value));
 const providerReview = ref(null);
 const providerReviewForm = ref({ amount: "", cost: "", reason: "" });
@@ -3423,9 +3427,12 @@ onUnmounted(() => {
               <h1>数据与服务</h1>
               <p>登记产品所属目录和完整运营元数据，再进入审核发布流程。</p>
             </div>
+            <div class="action-list">
+            <button v-if="connectorAccess(user, enterprise, businessView).view" type="button" class="secondary-btn" @click="showConnectorEnrollment = true">接入连接器</button>
             <button v-if="canManageProductRegistration(user, enterprise)" class="primary-btn" @click="openNewProduct">
               <FileText :size="16" />新建产品
             </button>
+            </div>
           </div>
           <div class="panel">
             <div class="panel-heading">
@@ -5605,6 +5612,7 @@ onUnmounted(() => {
         <div v-if="settlementDetail.proposals?.length" class="drawer-section"><div class="drawer-section-title">调整提案</div><div class="settlement-proposal-list"><div v-for="proposal in settlementDetail.proposals" :key="proposal.id" class="settlement-proposal-item"><div><strong>{{ settlementProposalStatusLabel(proposal.status) }}</strong><span>{{ proposal.proposed_by || (proposal.proposer_side === 'provider' ? '提供方' : '平台') }} · {{ fmtDate(proposal.created_at) }}</span></div><p>{{ proposal.reason }}</p><div v-if="canDecideCurrentSettlement(proposal)" class="table-actions"><button class="text-btn" :disabled="settlementSubmitting" @click="decideSettlementProposal(proposal, 'approve')"><CheckCircle2 :size="14" />确认提案</button><button class="text-btn danger-text" :disabled="settlementSubmitting" @click="decideSettlementProposal(proposal, 'reject')"><X :size="14" />拒绝提案</button></div></div></div></div>
       </aside>
     </div>
+    <ConnectorEnrollment v-if="showConnectorEnrollment && connectorAccess(user, enterprise, businessView).view" :api="api" :user="user" :enterprise="enterprise" :business-view="businessView" @close="showConnectorEnrollment = false" />
     <div v-if="toast" class="toast"><CheckCircle2 :size="17" />{{ toast }}</div>
   </div>
 </template>
