@@ -1,6 +1,6 @@
 import { pageCount, validPage, pageSizeValue } from "./pagination.js";
 
-export const methodLabels = { file: "文件下载", object_storage: "对象存储", api: "API 接口", model_api: "模型接口", tenant_access: "租户应用访问", saas: "SaaS 应用", training: "培训", consulting: "咨询", custom: "定制交付", manual: "人工交付", offline: "线下交付", online: "在线交付" };
+export const methodLabels = { connector_download: "连接器交付", file: "文件下载", object_storage: "对象存储", api: "API 接口", model_api: "模型接口", tenant_access: "租户应用访问", saas: "SaaS 应用", training: "培训", consulting: "咨询", custom: "定制交付", manual: "人工交付", offline: "线下交付", online: "在线交付" };
 export function methodLabel(value) { return value === "custom_development" ? "定制开发" : methodLabels[value] || (value ? `未知方式（${value}）` : "未记录"); }
 export function partyName(row, side) {
   return row[`${side}_display_name`] || row[`${side}_enterprise_name`] || row[`${side}_name`] || "未记录";

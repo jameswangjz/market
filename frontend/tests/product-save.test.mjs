@@ -9,7 +9,7 @@ const create = source.slice(source.indexOf("async function createProduct()"), so
 const edit = source.slice(source.indexOf("async function saveProductEdit()"), source.indexOf("function addProductVersion()"));
 function harness(post, put = async () => ({ data: draft })) {
   const state = {
-    productSaving: { value: false }, selectedProductId: { value: "" },
+    connectorResourceSaving: { value: false }, productSaving: { value: false }, selectedProductId: { value: "" },
     applicationAddressPolicy: { value: { allow_http: false } },
     productDetailMode: { value: false }, productReadOnlyMode: { value: false },
     productForm: { value: { name: "sample", delivery_method: "file", versions: [{ version_code: "v1" }] } },

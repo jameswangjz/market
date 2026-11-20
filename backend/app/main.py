@@ -2094,19 +2094,21 @@ TRANSITIONS: dict[str, tuple[str, str, str, str]] = {
     "cancel_order": ("main", "cancelled", "cancelled", "取消订单"),
 }
 
-ONLINE_DELIVERY_METHODS = {"file", "object_storage", "api", "model_api", "tenant_access"}
+ONLINE_DELIVERY_METHODS = {"file", "object_storage", "api", "model_api", "tenant_access", "connector_download"}
 
 
 def delivery_task_config(db: Session, order: Order) -> tuple[str, str, str]:
     product = db.get(Product, order.product_id)
     method = order_economics["delivery_snapshot"](order)["method"] if order.snapshot_version == 1 else product.delivery_method if product else "file"
     mode = "automatic" if method in ONLINE_DELIVERY_METHODS else "manual"
+    if method == "connector_download":
+        return method, mode, "等待有效合约和连接器传输回执"
     return method, mode, "支付成功后进入自动交付" if mode == "automatic" else "等待交付人员处理"
 
 
 def create_delivery_task(db: Session, order: Order, actor: str = "") -> DeliveryTask:
     method, mode, note = delivery_task_config(db, order)
-    task = DeliveryTask(order_id=order.id, method=method, delivery_mode=mode, status="in_delivery" if mode == "automatic" else "preparing", assignee="自动交付服务" if mode == "automatic" else "运营交付团队", next_retry_at=now() if mode == "automatic" else None, sla_due_at=now() + timedelta(hours=24), note=note)
+    task = DeliveryTask(order_id=order.id, method=method, delivery_mode=mode, status="in_delivery" if mode == "automatic" else "preparing", assignee="自动交付服务" if mode == "automatic" else "运营交付团队", next_retry_at=now() if mode == "automatic" and method != "connector_download" else None, sla_due_at=now() + timedelta(hours=24), note=note)
     db.add(task)
     order.delivery_status = "in_delivery" if mode == "automatic" else "preparing"
     if mode == "automatic":
@@ -3960,7 +3962,15 @@ def review_product(product_id: str, body: ProductReviewBody, user: User = Depend
         product.status = "quality_review"
     elif stage == "quality":
         product.status = "security_review"
-        security_scan = run_product_security_scan(product, db, actor)
+        if product.delivery_method == "connector_download":
+            security_scan = ProductSecurityScan(
+                product_id=product.id, engine="connector_metadata_review", status="manual_review",
+                report_json=json.dumps({"engine": "连接器登记信息人工审核", "file_reports": [],
+                    "recommendation": "请核对数据来源、授权声明和连接器交付约定"}, ensure_ascii=False))
+            db.add(security_scan)
+            db.flush()
+        else:
+            security_scan = run_product_security_scan(product, db, actor)
     elif stage == "operation":
         version_gateway["on_review_complete"](db, product, user)
         if product.product_type == "saas" and product.delivery_method == "tenant_access":
@@ -3971,7 +3981,9 @@ def review_product(product_id: str, body: ProductReviewBody, user: User = Depend
     if body.decision == "approve" and stage == "business":
         notify_platform_role(db, "quality_reviewer", "产品待质量审核", f"产品“{product.name}”已通过业务审核，请进行质量审核。", "product", product.id)
     elif body.decision == "approve" and stage == "quality":
-        notify_platform_role(db, "security_compliance", "产品待安全审核", f"产品“{product.name}”已通过质量审核，请查看病毒和数据安全扫描报告。", "product", product.id)
+        evidence = "数据来源和授权声明" if product.delivery_method == "connector_download" else "病毒和数据安全扫描报告"
+        notify_platform_role(db, "security_compliance", "产品待安全审核",
+                             f"产品“{product.name}”已通过质量审核，请核对{evidence}。", "product", product.id)
     if body.decision == "approve" and stage == "operation" and product.product_type == "saas":
         config = db.scalar(select(SaaSIntegrationConfig).where(SaaSIntegrationConfig.product_id == product.id))
         base_url, operation_path = saas_target
@@ -5839,6 +5851,7 @@ def create_quoted_order(db: Session, user: User, quote: dict) -> Order:
     db.add(order)
     db.flush()
     db.add(Payment(order_id=order.id, payment_no="PAY-" + secrets.token_hex(6).upper(), amount=order.amount, status="unpaid"))
+    ndi_delivery["initialize"](db, order, quote)
     db.add(OrderStateLog(order_id=order.id, domain="main", from_status="", to_status=order.main_status, action="提交订单", operator=user.name, reason="用户提交"))
     audit(db, user.email, "create_order", "order", order.id, order.order_no)
     return order
@@ -5890,6 +5903,7 @@ def transition_order(order_id: str, body: TransitionBody, request: Request, user
             and order.buyer_enterprise_id
             and body.action in {"start_payment", "confirm_payment", "cancel_order", "approve_refund", "complete_refund"}):
         version_change_saga["assert_no_pending"](db, order.buyer_enterprise_id, order.product_id)
+    ndi_delivery["guard"](order, body.action)
     version_change_saga["require_order_transition"](db, user, order, body.action)
     if order_fulfillment["handle_transition"](db, user, order, body):
         db.commit()
@@ -6060,6 +6074,7 @@ def process_delivery_task(task_id: str, body: DeliveryProcessBody, user: User = 
     order = db.scalar(select(Order).where(Order.id == task.order_id).with_for_update().execution_options(populate_existing=True))
     if not order:
         raise HTTPException(404, "关联订单不存在")
+    ndi_delivery["guard"](order)
     order_fulfillment["require_task_result"](db, user, order, task)
     task = db.scalar(select(DeliveryTask).where(DeliveryTask.id == task.id).with_for_update().execution_options(populate_existing=True))
     if online_delivery["handles"](order):
@@ -7777,6 +7792,8 @@ def upload_file(
         if not version_item:
             raise HTTPException(400, "产品版本不存在或不属于该产品")
     if file_role == "product_data" and product_id:
+        if product.delivery_method == "connector_download":
+            raise HTTPException(409, "连接器交付的数据正文仅保存在提供方")
         if not version_item:
             raise HTTPException(400, "产品交付文件必须绑定具体版本")
         trading_policy["protect_sold_file"](db, version_item)
@@ -8220,6 +8237,10 @@ redis_maintenance = install_redis_maintenance(globals())
 from .ndi_connector import install as install_ndi_connector
 
 ndi_connector = install_ndi_connector(globals())
+
+from .ndi_delivery import install as install_ndi_delivery
+
+ndi_delivery = install_ndi_delivery(globals())
 
 if engine.dialect.name == "dm":
     # Workers import the same mappings without running FastAPI's startup hooks.

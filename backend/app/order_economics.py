@@ -101,6 +101,8 @@ def install(ns):
                     "files": [{"id": f.id, "checksum": f.checksum or ""} for f in files],
                     "quota": {key: int(getattr(version, key, 0) or 0) for key in (
                         "rate_limit_per_minute", "daily_quota", "monthly_quota", "quota_amount")}}
+        if product.delivery_method == "connector_download":
+            delivery["connector_resource"] = ns["ndi_delivery"]["snapshot"](db, product, version, body.buyer_enterprise_id)
         digest = hashlib.sha256(json.dumps({"user_id": user.id, "buyer": body.buyer_enterprise_id,
             "economic": economic, "delivery": delivery, "saas_subscription_id": target_subscription}, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         public = {"quote_id": digest, "product_id": product.id, "product_version_id": version.id,
@@ -147,7 +149,9 @@ def install(ns):
         try:
             result = json.loads(order.delivery_snapshot_json)
             assert result["method"] == order.delivery_method_snapshot
-            assert result["method"] in {"file", "api", "model_api", "tenant_access", "training", "consulting", "custom"}
+            assert result["method"] in {"file", "api", "model_api", "tenant_access", "training", "consulting", "custom", "connector_download"}
+            if result["method"] == "connector_download":
+                assert isinstance(result["connector_resource"], dict)
             assert type(result["download_limit"]) is int and result["download_limit"] >= 0
             return result
         except (ValueError, TypeError, KeyError, AssertionError) as exc:

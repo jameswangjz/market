@@ -1,6 +1,10 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import axios from "axios";
+import ConnectorResourceSettings from "./ConnectorResourceSettings.vue";
+import { canConfigureConnectorResources } from "./connectorResources.js";
+import ConnectorDelivery from "./ConnectorDelivery.vue";
+import { isConnectorOrder } from "./connectorDelivery.js";
 import PasswordSecurity from "./PasswordSecurity.vue";
 import UserAccountMenu from "./UserAccountMenu.vue";
 import MessageCenter from "./MessageCenter.vue";
@@ -394,6 +398,15 @@ function closeOrder() {
   if (typeof versionChangeCapability !== "undefined") versionChangeCapability.value = { orderId: "", allowed: false };
   subscriptionSession.reset();
 }
+async function openConnectorOrder(order) {
+  try { await openOrder(order); }
+  catch { notify("订单详情加载失败，请重试"); }
+}
+async function refreshConnectorOrder() {
+  const order = selectedOrder.value?.order;
+  try { if (order) await openOrder(order); await refreshData(); }
+  catch { notify("订单刷新失败，请重试"); }
+}
 async function refreshVersionChangeContext() {
   const order = selectedOrder.value?.order;
   versionChangeSession.reset();
@@ -468,7 +481,7 @@ const mainListFields = computed(() => ({
 }));
 const productCatalogOptions = ref([]);
 const productStatusOptions = { draft: "草稿", pending_review: "业务审核", quality_review: "质量审核", security_review: "安全审核", operation_review: "运营审核", pending_integration: "待接入验证", published: "已发布", rejected: "已拒绝", security_unpublished: "安全下架" };
-const deliveryMethods = { file: true, object_storage: true, api: true, model_api: true, tenant_access: true, training: true, consulting: true, custom: true };
+const deliveryMethods = { connector_download: true, file: true, object_storage: true, api: true, model_api: true, tenant_access: true, training: true, consulting: true, custom: true };
 const orderStatusOptions = {
   main_status: ["created", "pending_review", "pending_provider_review", "pending_payment", "pending_fulfillment", "awaiting_start", "fulfilling", "in_delivery", "pending_confirmation", "pending_acceptance", "rectifying", "completed", "cancelled", "closed", "refunded", "refund_pending", "refund_completed", "refund_rejected", "rejected"],
   payment_status: ["unpaid", "paying", "paid", "refunding", "refunded", "cancelled", "not_applicable"],
@@ -714,6 +727,7 @@ const productReadiness = reactive({ data: null, loading: false, error: "" });
 const productReadinessController = createReadinessController({ state: productReadiness, api });
 const productEditorDirty = ref(false);
 const productClosePending = ref(false);
+const connectorResourceSaving = ref(false);
 watch(showProductForm, () => { productEditorDirty.value = false; }, { flush: "sync" });
 watch(productForm, () => {
   if (showProductForm.value && !productReadOnlyMode.value) productEditorDirty.value = true;
@@ -725,7 +739,7 @@ watch([showProductForm, productDetailMode, () => productForm.value.id, () => use
 });
 watch(() => productForm.value.product_type, (type, previous) => {
   if (previous && !productForm.value.delivery_fields_locked && !["report", "application"].includes(type)) {
-    productForm.value.delivery_method = deliveryForProductType(type);
+    productForm.value.delivery_method = deliveryForProductType(type, productForm.value.delivery_method);
   }
 });
 const oidcRedirectUrisText = computed({
@@ -2050,7 +2064,7 @@ async function createProduct() {
   }
 }
 async function closeProductEditor() {
-  if (productSaving.value || productReviewSubmitting.value || productClosePending.value) return;
+  if (productSaving.value || connectorResourceSaving.value || productReviewSubmitting.value || productClosePending.value) return;
   const form = productForm.value;
   productClosePending.value = true;
   try {
@@ -2187,7 +2201,7 @@ async function reviewProductFromDetail(decision) {
   }
 }
 async function saveProductEdit() {
-  if (productSaving.value || !selectedProductId.value || productReadOnlyMode.value) return;
+  if (productSaving.value || connectorResourceSaving.value || !selectedProductId.value || productReadOnlyMode.value) return;
   productSaving.value = true;
   try {
     const payload = {
@@ -3619,7 +3633,8 @@ onUnmounted(() => {
                       <small>{{ orderTypeLabel(order) }}</small>
                     </td>
                     <td>
-                      <template v-if="deliveryMethod(order) === 'saas' && canOpenDeliveryAccess(order)">
+                      <button v-if="isConnectorOrder(order)" class="text-btn" @click="openConnectorOrder(order)">连接器交付</button>
+                      <template v-else-if="deliveryMethod(order) === 'saas' && canOpenDeliveryAccess(order)">
                         <button v-if="saasListAccess[order.id]?.ready" class="text-btn delivery-application-link" :disabled="saasListAccess[order.id]?.loading" :title="saasListAccess[order.id].applicationUrl" @click="launchSaasFromList(order)"><ExternalLink :size="15" />{{ saasListAccess[order.id].applicationUrl }}</button>
                         <span v-if="saasListAccess[order.id]?.error" class="danger-text" role="alert">{{ saasListAccess[order.id].error }}</span>
                         <span v-else-if="!saasListAccess[order.id]?.ready" class="muted" role="status">{{ saasListAccess[order.id]?.loading ? '正在加载应用地址' : saasListAccess[order.id]?.reason || '应用暂不可用' }}</span>
@@ -4622,6 +4637,7 @@ onUnmounted(() => {
             </fieldset>
           </template>
         </div>
+        <ConnectorDelivery v-if="isConnectorOrder(selectedOrder.order)" :key="selectedOrder.order.id" :api="api" :order-id="selectedOrder.order.id" @completed="refreshConnectorOrder" />
         <div v-if="canOpenDeliveryAccess(selectedOrder.order)" class="drawer-section">
           <div class="drawer-section-title">线上交付访问</div>
           <button class="secondary-btn" @click="openDeliveryAccess(selectedOrder.order)"><Download v-if="deliveryMethod(selectedOrder.order) === 'file'" :size="15" /><ExternalLink v-else :size="15" />{{ deliveryActionLabel(selectedOrder.order) }}</button>
@@ -4777,7 +4793,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="icon-btn"
-            :disabled="productSaving || productReviewSubmitting || productClosePending"
+            :disabled="productSaving || connectorResourceSaving || productReviewSubmitting || productClosePending"
             title="关闭产品登记"
             aria-label="关闭产品登记"
             @click="closeProductEditor"
@@ -4790,7 +4806,7 @@ onUnmounted(() => {
           <button type="button" :class="{ active: productDetailTab === 'audit' }" @click="productDetailTab = 'audit'">审核日志（{{ productForm.review_logs?.length || 0 }}）</button>
         </div>
         <div v-if="!productDetailMode || productDetailTab === 'info'">
-        <fieldset :disabled="productReadOnlyMode || productSaving" class="product-fieldset">
+        <fieldset :disabled="productReadOnlyMode || productSaving || connectorResourceSaving" class="product-fieldset">
         <div class="form-section-title">基础元数据</div>
         <label
           >产品或服务名称<input
@@ -4853,6 +4869,7 @@ onUnmounted(() => {
             >交付方式<select v-model="productForm.delivery_method" disabled aria-readonly="true">
               <optgroup label="线上交付">
               <option value="file">文件下载</option>
+              <option value="connector_download">连接器交付</option>
               <option value="api">API 服务</option>
               <option value="model_api">模型 API</option>
               <option value="tenant_access">租户/权限开通</option>
@@ -5062,6 +5079,11 @@ onUnmounted(() => {
           >
         </div>
         </fieldset>
+        <ConnectorResourceSettings
+          v-if="productDetailMode && canConfigureConnectorResources(productForm, user, enterprise, canManageProductRegistration(user, enterprise))"
+          :key="`${productForm.id}:${enterprise.id}`" :api="api" :product="productForm" :enterprise-id="enterprise.id" :disabled="productSaving"
+          @busy="connectorResourceSaving = $event" @bound="productForm.delivery_method = 'connector_download'"
+        />
         <section v-if="productDetailMode && ['api', 'model_api', 'tenant_access'].includes(productForm.delivery_method)" class="product-file-status" aria-live="polite">
           <div class="form-section-title">接入健康与就绪状态</div>
           <p v-if="productReadiness.loading" class="muted">加载中</p>
@@ -5109,7 +5131,7 @@ onUnmounted(() => {
           <button type="button" class="primary-btn" :disabled="productReviewSubmitting" @click="reviewProductFromDetail('approve')">通过审核</button>
           <button type="button" class="secondary-btn danger-text" :disabled="productReviewSubmitting" @click="reviewProductFromDetail('reject')">拒绝审核</button>
         </div>
-        <button v-if="!productReadOnlyMode && (!productDetailMode || productDetailTab === 'info')" class="primary-btn full-btn" type="submit" :disabled="productSaving" :aria-busy="productSaving">
+        <button v-if="!productReadOnlyMode && (!productDetailMode || productDetailTab === 'info')" class="primary-btn full-btn" type="submit" :disabled="productSaving || connectorResourceSaving" :aria-busy="productSaving || connectorResourceSaving">
           {{ productSaving ? "保存中…" : selectedProductId ? "保存产品信息" : "保存产品登记草稿" }} <ArrowUpRight :size="16" />
         </button>
         <section v-if="productDetailMode && productDetailTab === 'audit'" class="product-review-log-section">

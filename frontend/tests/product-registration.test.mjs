@@ -220,7 +220,7 @@ test("new and edit draft handlers reject missing API management before making re
     const end = source.indexOf(`${next === "closeProductEditor" ? "async " : ""}function ${next}(`, start);
     const notices = [];
     const state = {
-      productSaving: ref(false), selectedProductId: ref(name === "createProduct" ? "" : "existing"), productReadOnlyMode: ref(false),
+      connectorResourceSaving: ref(false), productSaving: ref(false), selectedProductId: ref(name === "createProduct" ? "" : "existing"), productReadOnlyMode: ref(false),
       productForm: ref({ delivery_method: "api", versions: [] }), applicationAddressPolicy: ref({ allow_http: false }),
       registrationPayload, notify: message => notices.push(message),
       api: { post: () => assert.fail("Invalid draft must not POST"), put: () => assert.fail("Invalid draft must not PUT") },

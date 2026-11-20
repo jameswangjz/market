@@ -106,6 +106,14 @@ def verify_heartbeat(
     issuer: x509.Certificate, certificate_pem: str, connector_id: str,
     sent_at_ms: int, signature: str, at: datetime,
 ) -> None:
+    verify_signature(issuer, certificate_pem, connector_id,
+                     heartbeat_payload(connector_id, sent_at_ms), signature, at)
+
+
+def verify_signature(
+    issuer: x509.Certificate, certificate_pem: str, connector_id: str,
+    payload: bytes, signature: str, at: datetime,
+) -> None:
     cert = x509.load_pem_x509_certificate(certificate_pem.encode("ascii"))
     try:
         cert.verify_directly_issued_by(issuer)
@@ -116,7 +124,6 @@ def verify_heartbeat(
         if (san.get_values_for_type(x509.UniformResourceIdentifier) != [connector_uri(connector_id)]
                 or ExtendedKeyUsageOID.CLIENT_AUTH not in usage):
             raise ValueError("证书未授权当前连接器")
-        payload = heartbeat_payload(connector_id, sent_at_ms)
         raw_signature = base64.b64decode(signature, validate=True)
         key = cert.public_key()
         check_key(key)

@@ -10,7 +10,7 @@ def install(ns):
     ProductReleaseVersion, FileObject, Order = (ns[name] for name in ("ProductReleaseVersion", "FileObject", "Order"))
     SaaSVersion = ns.get("SaaSProductVersion")
     SaaSSubscription = ns.get("SaaSSubscription")
-    online = {"file", "api", "model_api", "tenant_access"}
+    online = {"file", "api", "model_api", "tenant_access", "connector_download"}
     offline = {"training", "consulting", "custom"}
     product_delivery = {"dataset": "file", "model": "file",
                        "api": "api", "saas": "tenant_access",
@@ -21,6 +21,10 @@ def install(ns):
         delivery_method = delivery_method if delivery_method is not None else product.delivery_method
         product_id = getattr(product, "id", "") if product is not None else ""
         expected = product_delivery.get(product_type)
+        if product is not None and product.delivery_method == "connector_download":
+            if product_type != "dataset" or delivery_method != "connector_download":
+                raise HTTPException(409, "连接器交付数据集须保留交付方式")
+            return
         if (product is not None and product.product_type == "model"
                 and product.delivery_method == "model_api"
                 and product_type == "model" and delivery_method == "model_api"):
@@ -160,6 +164,9 @@ def install(ns):
             raise HTTPException(400, "至少需要一个启用的产品版本")
         if any(version.price < version.cost for version in versions):
             raise HTTPException(400, "版本价格不能低于版本成本")
+        if product.delivery_method == "connector_download":
+            if any(not ns["ndi_delivery"]["resource_for"](db, product, version.id) for version in versions):
+                raise HTTPException(400, "每个启用版本须绑定有效接入连接器资源")
         if product.delivery_method == "file":
             for version in versions:
                 file = db.scalar(select(FileObject).where(

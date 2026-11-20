@@ -74,7 +74,7 @@ def install(ns):
         return route
 
     def versions_for(db, product):
-        if product.delivery_method not in {"file", "api", "model_api", "tenant_access", "training", "consulting", "custom"}:
+        if product.delivery_method not in {"file", "api", "model_api", "tenant_access", "training", "consulting", "custom", "connector_download"}:
             return []
         if product.product_type == "saas":
             Config, SaaSVersion = ns["SaaSIntegrationConfig"], ns["SaaSProductVersion"]

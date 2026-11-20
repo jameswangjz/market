@@ -3,7 +3,10 @@ const productFields = ["name", "product_type", "catalog_name", "category_id", "p
 const integrationFields = ["upstream_url", "route_key", "auth_mode", "upstream_auth_mode", "upstream_scope", "timeout_ms", "strip_prefix", "health_path", "health_method"];
 export const productDeliveryMapping = Object.freeze({ dataset: "file", model: "file", report: "file", application: "file", api: "api", saas: "tenant_access", training: "training", consulting: "consulting", custom: "custom" });
 
-export function deliveryForProductType(type) { return productDeliveryMapping[type] || "file"; }
+export function deliveryForProductType(type, existingMethod) {
+  if (type === "dataset" && existingMethod === "connector_download") return existingMethod;
+  return productDeliveryMapping[type] || "file";
+}
 export const registrationProductTypes = Object.freeze({ dataset: "数据集", model: "模型", api: "API 服务", saas: "SaaS 应用", training: "培训", consulting: "咨询", custom: "定制开发" });
 
 export function stableRouteKey(productId, versionId) {

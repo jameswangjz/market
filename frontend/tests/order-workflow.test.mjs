@@ -4,6 +4,7 @@ import { compile, createSSRApp } from "vue";
 import { renderToString } from "@vue/server-renderer";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { isConnectorOrder } from "../src/connectorDelivery.js";
 import { canCreateAfterSales } from "../src/afterSales.js";
 import { canReviewProviderOrder, orderWorkflowActions, providerReviewPayload, isOfflineFulfillmentOrder, offlineDeliveryActions, canUploadDeliveryAttachment, deliveryTransitionPayload, orderTypeLabel, orderServiceDates } from "../src/orderWorkflow.js";
 
@@ -136,7 +137,7 @@ test("refund list renders negative amounts and Chinese refund and non-applicable
       payment_status: "not_applicable", delivery_status: "not_applicable", after_sales_status: "none" };
     const html = await renderToString(createSSRApp({
       components: { ChevronRight: { render: () => null }, ExternalLink: { render: () => null }, Download: { render: () => null } },
-      setup: () => ({ filteredOrders: [order], fmtMoney: state.fmtMoney, label: state.label, orderTypeLabel, orderServiceDates,
+      setup: () => ({ filteredOrders: [order], isConnectorOrder, fmtMoney: state.fmtMoney, label: state.label, orderTypeLabel, orderServiceDates,
         fmtDate: () => "-", partyName: () => "企业", deliveryMethod: () => "file", canOpenDeliveryAccess: () => false,
         deliveryAccessPlaceholder: () => "-", openOrder: () => {} }),
       render: compile(`<table><tbody>${row}</tbody></table>`),

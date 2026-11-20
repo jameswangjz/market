@@ -37,7 +37,7 @@ const canSubscribe = computed(() => Boolean(version.value && !eligibilityReason.
 const roleLabels = { super_admin: "超级管理员", enterprise_admin: "管理员", member: "普通成员" };
 const verificationLabels = { verified: "已实名认证", unverified: "未实名认证", pending: "认证审核中", rejected: "认证未通过" };
 const types = { dataset: "数据集", model: "模型", api: "API 服务", application: "数据应用", saas: "SaaS 应用", report: "数据报告", training: "培训", consulting: "咨询", custom: "定制开发" };
-const deliveryLabels = { file: "文件交付", api: "API 交付", model_api: "模型 API 交付", tenant_access: "租户访问授权", saas: "SaaS 应用", online: "线上交付", offline: "线下交付", manual: "人工交付", training: "培训服务", consulting: "咨询服务", custom: "定制开发" };
+const deliveryLabels = { connector_download: "连接器交付", file: "文件交付", api: "API 交付", model_api: "模型 API 交付", tenant_access: "租户访问授权", saas: "SaaS 应用", online: "线上交付", offline: "线下交付", manual: "人工交付", training: "培训服务", consulting: "咨询服务", custom: "定制开发" };
 const loginUrl = computed(() => consoleLoginUrl(`/products/${encodeURIComponent(props.productId)}`));
 const version = computed(() => product.value?.versions?.find(item => item.id === selectedVersion.value));
 let controller;
