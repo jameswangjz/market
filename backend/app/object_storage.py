@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
 import ssl
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, ValidationError
 from sqlalchemy import func, select
 from urllib3 import PoolManager, Timeout
 
@@ -31,6 +32,8 @@ class Settings(BaseModel):
     provider: Literal["minio", "h3c"] = "minio"
     endpoint: str = Field(max_length=260)
     secure: StrictBool = False
+    verify_tls: StrictBool = True
+    addressing_style: Literal["path", "bucket_domain"] = "path"
     region: str = Field(default="", max_length=64)
     bucket: str = Field(max_length=63)
     ca_pem: str = Field(default="", max_length=64 * 1024)
@@ -67,9 +70,36 @@ def _lock(db, exclusive=False):
         transaction_lock(db.connection(), "object-storage", shared=not exclusive)
 
 
+def _environment_bool(key, default):
+    value = os.getenv(key, default).strip().lower()
+    if value not in {"true", "false"}:
+        raise HTTPException(503, f"{key} 仅支持 true 或 false")
+    return value == "true"
+
+
 def _from_environment(ns):
-    config = Settings(endpoint=ns.get("MINIO_ENDPOINT", ""), bucket=ns.get("MINIO_BUCKET", "market-files"))
-    return config, (ns.get("MINIO_ACCESS_KEY", ""), ns.get("MINIO_SECRET_KEY", ""))
+    mode = os.getenv("MARKET_STORAGE_MODE", "minio").strip().lower()
+    if mode == "minio":
+        config = Settings(endpoint=ns.get("MINIO_ENDPOINT", ""), bucket=ns.get("MINIO_BUCKET", "market-files"))
+        return config, (ns.get("MINIO_ACCESS_KEY", ""), ns.get("MINIO_SECRET_KEY", ""))
+    if mode != "h3c":
+        raise HTTPException(503, "MARKET_STORAGE_MODE 仅支持 minio 或 h3c")
+    try:
+        settings = Settings(
+            provider="h3c", endpoint=os.getenv("MARKET_S3_ENDPOINT", ""),
+            region=os.getenv("MARKET_S3_REGION", ""), bucket=os.getenv("MARKET_S3_BUCKET", ""),
+            secure=_environment_bool("MARKET_S3_SECURE", "true"),
+            verify_tls=_environment_bool("MARKET_S3_VERIFY_TLS", "true"),
+            addressing_style=os.getenv("MARKET_S3_ADDRESSING_STYLE", "path"),
+            ca_pem=os.getenv("MARKET_S3_CA_PEM", ""),
+        )
+    except ValidationError as exc:
+        raise HTTPException(503, "部署环境中的新华三 S3 参数无效") from exc
+    config = _validate(settings)
+    credentials = (os.getenv("MARKET_S3_ACCESS_KEY", ""), os.getenv("MARKET_S3_SECRET_KEY", ""))
+    if not _valid_credentials(*credentials):
+        raise HTTPException(503, "请通过部署 Secret 配置有效的新华三 S3 AK/SK")
+    return config, credentials
 
 
 def _setting(db, ns):
@@ -110,16 +140,31 @@ def _credentials(stored, ns):
     return access_key, secret_key
 
 
-def _tls_context(ca_pem):
+def _tls_context(ca_pem, verify=True):
     if ca_pem and (not CERTIFICATE.search(ca_pem) or CERTIFICATE.sub("", ca_pem).strip()):
         raise HTTPException(422, "私有 CA 须为 PEM 格式的证书链")
     context = ssl.create_default_context()
+    if not verify:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
     if ca_pem:
         try:
             context.load_verify_locations(cadata=ca_pem)
         except ssl.SSLError as error:
             raise HTTPException(422, "无法读取私有 CA 证书") from error
     return context
+
+
+def _client_endpoint(config):
+    if config.addressing_style == "path":
+        return config.endpoint
+    prefix = config.bucket + "."
+    endpoint = urlsplit("//" + config.endpoint)
+    if (not endpoint.hostname or not endpoint.hostname.startswith(prefix)
+            or "." not in endpoint.hostname[len(prefix):]):
+        raise HTTPException(422, "桶专用域名须以桶名.开头并包含服务域名")
+    host = endpoint.hostname[len(prefix):]
+    return host + (f":{endpoint.port}" if endpoint.port else "")
 
 
 def _connect(config, credentials, ns, timeout=None):
@@ -129,13 +174,18 @@ def _connect(config, credentials, ns, timeout=None):
     if config.secure or timeout is not None:
         http_options = {}
         if config.secure:
-            http_options["ssl_context"] = _tls_context(config.ca_pem)
+            http_options["ssl_context"] = _tls_context(config.ca_pem, config.verify_tls)
+            if not config.verify_tls:
+                http_options.update(cert_reqs=ssl.CERT_NONE, assert_hostname=False)
         if timeout is not None:
             http_options.update(timeout=timeout, retries=False)
         else:
             http_options["timeout"] = Timeout(connect=5, read=300)
         args["http_client"] = PoolManager(**http_options)
-    return Storage(ns["Minio"](config.endpoint, **args), config.bucket, config.provider == "minio")
+    client = ns["Minio"](_client_endpoint(config), **args)
+    if config.addressing_style == "bucket_domain":
+        client.enable_virtual_style_endpoint()
+    return Storage(client, config.bucket, config.provider == "minio")
 
 
 def open_storage(db, ns, *, writing=False, required=True, timeout=None):
@@ -177,13 +227,26 @@ def _validate(body):
         raise HTTPException(422, "Region 须使用小写字母、数字和连字符")
     if body.provider == "h3c" and not region:
         raise HTTPException(422, "请选择华三网关要求的 Region")
+    if body.addressing_style == "bucket_domain" and body.provider != "h3c":
+        raise HTTPException(422, "桶专用域名模式仅适用于新华三 S3")
+    if not body.verify_tls and (body.provider != "h3c" or not body.secure):
+        raise HTTPException(422, "仅新华三 S3 的 HTTPS 连接可关闭证书校验")
     ca_pem = body.ca_pem.strip()
     if ca_pem:
-        if not body.secure:
-            raise HTTPException(422, "启用 HTTPS 后可配置私有 CA")
+        if not body.secure or not body.verify_tls:
+            raise HTTPException(422, "配置私有 CA 需要启用 HTTPS 和证书校验")
         _tls_context(ca_pem)
-    return Settings(provider=body.provider, endpoint=endpoint, secure=body.secure,
-                    region=region, bucket=bucket, ca_pem=ca_pem, auth_mode=body.auth_mode)
+    settings = Settings(provider=body.provider, endpoint=endpoint, secure=body.secure,
+                        verify_tls=body.verify_tls, addressing_style=body.addressing_style,
+                        region=region, bucket=bucket, ca_pem=ca_pem, auth_mode=body.auth_mode)
+    _client_endpoint(settings)
+    return settings
+
+
+def _valid_credentials(access_key, secret_key):
+    return (0 < len(access_key) <= 256 and 0 < len(secret_key) <= 256
+            and all(ch.isascii() and ch.isprintable() and not ch.isspace()
+                    for ch in access_key + secret_key))
 
 
 def _candidate(body, previous, stored, ns):
@@ -191,9 +254,7 @@ def _candidate(body, previous, stored, ns):
     access_key = body.access_key.get_secret_value() if body.access_key else ""
     secret_key = body.secret_key.get_secret_value() if body.secret_key else ""
     if access_key or secret_key:
-        if (not access_key or not secret_key or len(access_key) > 256 or len(secret_key) > 256
-                or any(ch.isspace() or not ch.isascii() or not ch.isprintable()
-                       for ch in access_key + secret_key)):
+        if not _valid_credentials(access_key, secret_key):
             raise HTTPException(422, "请同时填写有效的 Access Key 和 Secret Key")
         return config, (access_key, secret_key)
     if (config.provider, config.endpoint, config.secure) != (
@@ -288,8 +349,9 @@ def install(ns):
         previous, stored = _stored(row, ns)
         config, credentials, storage = candidate_storage(body, previous, stored)
         _probe(storage)
-        if (previous.endpoint, previous.bucket, previous.region, previous.secure, previous.provider) != (
-                config.endpoint, config.bucket, config.region, config.secure, config.provider):
+        if (previous.endpoint, previous.bucket, previous.region, previous.secure, previous.provider,
+                previous.addressing_style) != (config.endpoint, config.bucket, config.region, config.secure,
+                                               config.provider, config.addressing_style):
             _verify_existing_objects(db, ns, storage)
         source = "database" if row else "environment"
         if row is None:

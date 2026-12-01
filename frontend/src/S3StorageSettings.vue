@@ -1,11 +1,11 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { RefreshCw } from 'lucide-vue-next';
 import ActionDialog from './ActionDialog.vue';
 
 const props = defineProps({ api: { type: Object, required: true } });
 const saved = ref(null);
-const form = reactive({ provider: 'minio', endpoint: '', secure: true, region: '', bucket: '', ca_pem: '', auth_mode: 'ak_sk_v4', access_key: '', secret_key: '' });
+const form = reactive({ provider: 'minio', endpoint: '', secure: true, addressing_style: 'path', verify_tls: true, region: '', bucket: '', ca_pem: '', auth_mode: 'ak_sk_v4', access_key: '', secret_key: '' });
 const busy = ref('');
 const error = ref('');
 const message = ref('');
@@ -13,10 +13,18 @@ const testDialog = ref(null);
 const canKeepCredentials = computed(() => saved.value?.credentials_configured &&
   form.provider === saved.value.provider && form.endpoint.trim().toLowerCase() === saved.value.endpoint.toLowerCase() && form.secure === saved.value.secure);
 
+watch(() => form.provider, provider => {
+  if (provider !== 'h3c') {
+    form.addressing_style = 'path';
+    form.verify_tls = true;
+  }
+}, { flush: 'sync' });
+
 function reset(data) {
   saved.value = data;
   Object.assign(form, {
     provider: data.provider, endpoint: data.endpoint, secure: data.secure,
+    addressing_style: data.addressing_style ?? 'path', verify_tls: data.verify_tls ?? true,
     region: data.region, bucket: data.bucket, ca_pem: data.ca_pem || '',
     auth_mode: 'ak_sk_v4', access_key: '', secret_key: '',
   });
@@ -48,9 +56,11 @@ function payload() {
   if (!endpoint || /[\s/\\?#@]/.test(endpoint) || endpoint.includes('://')) throw new Error('Endpoint 请填写主机名或主机名加端口，不含协议和路径');
   if (!form.bucket.trim()) throw new Error('请填写 Bucket');
   if (form.provider === 'h3c' && !form.region.trim()) throw new Error('H3C 必须填写 Region，并使用已创建的 Bucket');
+  if (!['path', 'bucket_domain'].includes(form.addressing_style)) throw new Error('请选择有效的寻址方式');
+  if (form.provider !== 'h3c' && (form.addressing_style !== 'path' || !form.verify_tls)) throw new Error('仅 H3C 支持桶域名寻址或关闭 HTTPS 证书验证');
   if (Boolean(form.access_key) !== Boolean(form.secret_key)) throw new Error('Access Key 和 Secret Key 必须同时填写');
   if (!canKeepCredentials.value && (!form.access_key || !form.secret_key)) throw new Error('当前连接需要填写 Access Key 和 Secret Key');
-  const result = { provider: form.provider, endpoint, secure: form.secure, region: form.region.trim(), bucket: form.bucket.trim(), ca_pem: form.secure ? form.ca_pem.trim() : '', auth_mode: 'ak_sk_v4' };
+  const result = { provider: form.provider, endpoint, secure: form.secure, addressing_style: form.addressing_style, verify_tls: form.verify_tls, region: form.region.trim(), bucket: form.bucket.trim(), ca_pem: form.secure && form.verify_tls ? form.ca_pem.trim() : '', auth_mode: 'ak_sk_v4' };
   if (form.access_key && form.secret_key) Object.assign(result, { access_key: form.access_key, secret_key: form.secret_key });
   return result;
 }
@@ -117,9 +127,13 @@ onMounted(load);
           <label>Region<input v-model="form.region" :required="form.provider === 'h3c'" placeholder="存储服务所在区域" /></label>
           <label>{{ form.provider === "h3c" ? "华三预设私有桶" : "存储桶" }}<input v-model="form.bucket" required placeholder="存储桶名称" /></label>
         </div>
+        <label v-if="form.provider === 'h3c'">寻址方式<select v-model="form.addressing_style"><option value="path">路径寻址（默认）</option><option value="bucket_domain">桶域名寻址</option></select></label>
+        <p v-if="form.provider === 'h3c' && form.addressing_style === 'bucket_domain'" class="muted">桶域名模式：存储访问地址填写完整 gzlsjj.tdbn.object.com:8083，Bucket 填写 gzlsjj。驱动直接使用该域名，不会在路径中重复添加 Bucket。</p>
         <label class="checkbox-line"><input v-model="form.secure" type="checkbox" />使用 HTTPS</label>
         <p v-if="form.provider === 'h3c'" class="muted">H3C 需使用预先创建的 Bucket，并明确填写 Region。</p>
-        <label>CA 证书包（可选 PEM）<textarea v-model="form.ca_pem" :disabled="!form.secure" rows="5" placeholder="自签名或私有 CA 证书包" spellcheck="false" /></label>
+        <label v-if="form.provider === 'h3c'" class="checkbox-line"><input v-model="form.verify_tls" type="checkbox" :disabled="!form.secure" />验证 HTTPS 证书</label>
+        <p v-if="form.provider === 'h3c' && form.secure && !form.verify_tls" class="muted">HTTPS 加密仍然开启，仅跳过服务器证书验证；CA 证书包不会提交。</p>
+        <label>CA 证书包（可选 PEM）<textarea v-model="form.ca_pem" :disabled="!form.secure || !form.verify_tls" rows="5" placeholder="自签名或私有 CA 证书包" spellcheck="false" /></label>
         <p class="muted">认证方式 AK/SK S3 Signature V4</p>
         <div class="form-grid">
           <label>Access Key<input v-model="form.access_key" type="password" autocomplete="new-password" :required="!canKeepCredentials || !!form.secret_key" /></label>

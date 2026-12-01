@@ -57,7 +57,40 @@ def pod_template(obj):
     return spec["template"]["spec"]
 
 
+def storage_options():
+    """Resolve site storage inputs, preferring credential input files."""
+    mode = os.environ.get("MARKET_STORAGE_MODE", "minio")
+    if mode not in {"minio", "h3c"}:
+        raise ValueError("MARKET_STORAGE_MODE must be minio or h3c")
+    config = {"MARKET_STORAGE_MODE": mode}
+    values = {}
+    if mode == "h3c":
+        for key, default in (("ENDPOINT", ""), ("BUCKET", ""), ("REGION", "us-east-1"),
+                             ("SECURE", "true"), ("VERIFY_TLS", "true"),
+                             ("ADDRESSING_STYLE", "path"), ("CA_PEM", "")):
+            name = "MARKET_S3_" + key
+            config[name] = os.environ.get(name, default)
+        for key in ("ENDPOINT", "BUCKET", "REGION"):
+            if not config["MARKET_S3_" + key].strip():
+                raise ValueError("MARKET_S3_" + key + " is required in h3c mode")
+        if config["MARKET_S3_SECURE"] != "true":
+            raise ValueError("MARKET_S3_SECURE must be true")
+        if config["MARKET_S3_VERIFY_TLS"] not in {"true", "false"}:
+            raise ValueError("MARKET_S3_VERIFY_TLS must be true or false")
+        if config["MARKET_S3_ADDRESSING_STYLE"] not in {"path", "bucket_domain"}:
+            raise ValueError("MARKET_S3_ADDRESSING_STYLE must be path or bucket_domain")
+        for key in ("MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"):
+            filename = os.environ.get(key + "_FILE")
+            value = Path(filename).read_text(encoding="utf-8").rstrip("\r\n") if filename else os.environ.get(key, "")
+            if not value or any(c in value for c in ("\0", "\r", "\n")):
+                raise ValueError(key + " requires a value (prefer " + key + "_FILE)")
+            values[key] = value
+        config["MINIO_ENDPOINT"] = ""
+    return mode, config, values
+
+
 def make_site(args):
+    storage_mode, storage_config, storage_credentials = storage_options()
     database, external_password = resolve_database(args)
     root = args.root
     tree = root / "source" / "k8s"
@@ -86,6 +119,9 @@ def make_site(args):
         UPSTREAM_ALLOWED_HOSTS="", UPSTREAM_ALLOWED_CIDRS="", PLATFORM_OAUTH_ISSUER=args.web_url,
         PLATFORM_OAUTH_TOKEN_URL=f"{args.web_url}/oauth/token",
     )
+    dat.update(storage_config)
+    for key in ("MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"):
+        dat.pop(key, None)
     secrets_yaml = [
         secret("market-secrets", {key: stored[key] for key in ("POSTGRES_PASSWORD", "JWT_SECRET",
                "MINIO_ROOT_USER", "MINIO_ROOT_PASSWORD", "APISIX_ADMIN_KEY")}),
@@ -97,6 +133,8 @@ def make_site(args):
             ("market-oidc-credentials", "OIDC_CREDENTIAL_ENCRYPTION_KEY"),
         ]],
     ]
+    if storage_mode == "h3c":
+        secrets_yaml.append(secret("market-s3-credentials", storage_credentials))
     size = {
         "market-clamav-data": "1Gi", "market-postgres-data": "5Gi", "market-redis-data": "2Gi",
         "market-minio-data": "5Gi", "redis-maintenance-data": "1Gi", "market-etcd-data": "1Gi",
@@ -105,7 +143,7 @@ def make_site(args):
     redis = load(tree / "redis-persistence.yaml")
     maintenance = load(tree / "redis-maintenance.yaml")
     claims = [get("PersistentVolumeClaim", name) for name in
-              ("market-clamav-data", "market-minio-data")]
+              (("market-clamav-data", "market-minio-data") if storage_mode == "minio" else ("market-clamav-data",))]
     if database.local:
         claims.append(get("PersistentVolumeClaim", "market-postgres-data"))
     claims.extend(x for x in redis + maintenance if x["kind"] == "PersistentVolumeClaim")
@@ -115,7 +153,9 @@ def make_site(args):
     for claim in claims:
         claim["spec"]["resources"]["requests"]["storage"] = size[claim["metadata"]["name"]]
     scanners = ("market-clamav", "market-presidio-analyzer")
-    deps = (*scanners, "market-redis", "market-minio")
+    deps = (*scanners, "market-redis")
+    if storage_mode == "minio":
+        deps += ("market-minio",)
     if database.local:
         deps += ("market-postgres",)
     infrastructure = [get("Deployment", name) for name in deps]
@@ -194,6 +234,12 @@ def make_site(args):
             containers = []
             for c in pod_template(obj)["containers"]:
                 env = []
+                storage_consumer = (name in {"market-api", "market-gateway"}
+                                    or any(entry["name"] in {"MINIO_ACCESS_KEY", "MINIO_SECRET_KEY"}
+                                           for entry in c.get("env", [])))
+                if storage_mode == "h3c" and name != "market-web" and storage_consumer:
+                    env.extend(env_ref(key, "market-s3-credentials") for key in storage_credentials)
+                    env.extend({"name": key, "value": value} for key, value in storage_config.items())
                 # Older releases inherited the DSN from the ConfigMap.
                 if (any(key.get("configMapRef", {}).get("name") == "market-config" for key in c.get("envFrom", []))
                         and not any(entry["name"] == "DATABASE_URL" for entry in c.get("env", []))):

@@ -11,7 +11,7 @@ import yaml
 
 from market_database import PG_RESOURCES, add_database_options, render_local, resolve_database
 from market_release_bundle import IMAGES, STAGES, build, containers, environment_refs, pod_spec
-from render_market_env2 import make_site
+from render_market_env2 import make_site, storage_options
 
 
 K8S = Path(__file__).resolve().parents[1] / "k8s"
@@ -108,6 +108,69 @@ class DatabaseInstallationTests(unittest.TestCase):
         lock = [{"reference": f"192.168.10.10:30443/market/infra/{name}:test", "digest": "sha256:" + "2" * 64}
                 for name in infrastructure]
         (self.root / "market-infra-images-lock.json").write_text(json.dumps(lock))
+
+    def test_offline_storage_choice_and_secret_scope(self):
+        self.prepare_oci()
+        args = self.parser.parse_args([])
+        vars(args).update(root=self.root, registry="harbor.example:30443", oci_digest="sha256:" + "1"*64,
+                          pod_cidr="10.244.0.0/16", web_url="http://market.example",
+                          gateway_url="http://gateway.example", clamav_seeded=False)
+        access = self.root / "s3-access"
+        access.write_text("fixture-access\n")
+        settings = {"MARKET_STORAGE_MODE": "h3c", "MARKET_S3_ENDPOINT": "s3.example",
+                    "MARKET_S3_BUCKET": "market", "MARKET_S3_ACCESS_KEY_FILE": str(access),
+                    "MARKET_S3_ACCESS_KEY": "ignored-env-value", "MARKET_S3_SECRET_KEY": "fixture-secret",
+                    "MARKET_S3_CA_PEM": "fixture-ca", "MARKET_S3_ADDRESSING_STYLE": "bucket_domain",
+                    "MARKET_S3_VERIFY_TLS": "false"}
+        minio = {("Deployment", "market-minio"), ("Service", "market-minio"),
+                 ("PersistentVolumeClaim", "market-minio-data")}
+        for mode in ("h3c", "minio"):
+            with patch.dict("os.environ", dict(settings, MARKET_STORAGE_MODE=mode), clear=True):
+                make_site(args)
+            foundation_text = (self.root / "foundation.yaml").read_text()
+            foundation = list(yaml.safe_load_all(foundation_text))
+            self.assertEqual(identities(foundation) & minio, minio if mode == "minio" else set())
+            config = next(o["data"] for o in foundation if o["metadata"]["name"] == "market-config")
+            self.assertEqual(config["MARKET_STORAGE_MODE"], mode)
+            if mode == "h3c":
+                self.assertEqual(config["MINIO_ENDPOINT"], "")
+                self.assertEqual(config["MARKET_S3_SECURE"], "true")
+                self.assertEqual(config["MARKET_S3_CA_PEM"], "fixture-ca")
+            site = list(yaml.safe_load_all((self.root / "site-secrets.yaml").read_text()))
+            s3 = [o for o in site if o["metadata"]["name"] == "market-s3-credentials"]
+            self.assertEqual(len(s3), int(mode == "h3c"))
+            if s3:
+                self.assertEqual(s3[0]["stringData"], {"MARKET_S3_ACCESS_KEY": "fixture-access",
+                                                       "MARKET_S3_SECRET_KEY": "fixture-secret"})
+            flux_text = (self.root / "market-flux.yaml").read_text()
+            consumers = set()
+            for stage in yaml.safe_load_all(flux_text):
+                for item in stage["spec"].get("patches", []):
+                    obj = yaml.safe_load(item["patch"])
+                    if "market-s3-credentials" in item["patch"]:
+                        consumers.add(obj["metadata"]["name"])
+                        env = pod_spec(obj)["containers"][0]["env"]
+                        self.assertIn({"name": "MINIO_ENDPOINT", "value": ""}, env)
+            self.assertEqual(consumers, {"market-api", "market-gateway", "online-delivery-worker",
+                                         "message-center-worker", "message-center-cleanup",
+                                         "ticket-sla-monitor", "api-provider-expiry",
+                                         "application-health", "sla-online-monitor"}
+                             if mode == "h3c" else set())
+            for value in ("fixture-access", "fixture-secret", "ignored-env-value"):
+                for text in (foundation_text, flux_text, (self.root / "site-credentials.json").read_text()):
+                    self.assertNotIn(value, text)
+
+    def test_invalid_storage_configuration(self):
+        valid = {"MARKET_STORAGE_MODE": "h3c", "MARKET_S3_ENDPOINT": "s3.example",
+                 "MARKET_S3_BUCKET": "market", "MARKET_S3_ACCESS_KEY": "fixture-access",
+                 "MARKET_S3_SECRET_KEY": "fixture-secret"}
+        for changes in ({"MARKET_STORAGE_MODE": "unknown"}, {"MARKET_S3_ENDPOINT": ""},
+                        {"MARKET_S3_BUCKET": ""}, {"MARKET_S3_SECURE": "false"},
+                        {"MARKET_S3_VERIFY_TLS": "invalid"}, {"MARKET_S3_ADDRESSING_STYLE": "virtual"},
+                        {"MARKET_S3_ACCESS_KEY": ""}, {"MARKET_S3_SECRET_KEY": ""}):
+            with self.subTest(changes=changes), patch.dict("os.environ", dict(valid, **changes), clear=True):
+                with self.assertRaises(ValueError):
+                    storage_options()
 
     def test_offline_flux_render_and_release_reference(self):
         self.prepare_oci()

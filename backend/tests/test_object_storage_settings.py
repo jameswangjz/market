@@ -1,6 +1,8 @@
+import os
+import ssl
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -137,6 +139,63 @@ class StorageSettingsTests(unittest.TestCase):
             result = self.save({**self.body, **invalid})
             self.assertEqual(result.status_code, 422, result.text)
             self.assertNotIn("candidate-secret", result.text)
+
+    def test_bucket_domain_uses_virtual_host_and_opt_in_tls_for_this_client(self):
+        change = {**self.body, "endpoint": "market.data.h3c.internal:8083",
+                  "addressing_style": "bucket_domain", "verify_tls": False}
+        result = self.save(change)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["endpoint"], change["endpoint"])
+        self.assertEqual(result.json()["addressing_style"], "bucket_domain")
+        self.assertFalse(result.json()["verify_tls"])
+        self.mock_storage.enable_virtual_style_endpoint.assert_called_once_with()
+        self.assertEqual(self.factory.call_args.args[0], "h3c.internal:8083")
+        options = self.factory.call_args.kwargs["http_client"].connection_pool_kw
+        self.assertEqual(options["ssl_context"].verify_mode, ssl.CERT_NONE)
+        self.assertFalse(options["ssl_context"].check_hostname)
+        self.assertEqual(options["cert_reqs"], ssl.CERT_NONE)
+        self.assertFalse(options["assert_hostname"])
+
+        regular = self.save()
+        self.assertTrue(regular.json()["verify_tls"])
+        self.assertEqual(self.factory.call_args.kwargs["http_client"].connection_pool_kw["ssl_context"].verify_mode,
+                         ssl.CERT_REQUIRED)
+
+    def test_bucket_domain_and_tls_config_validation(self):
+        for changes in (
+            {"addressing_style": "bucket_domain"},
+            {"provider": "minio", "verify_tls": False},
+            {"secure": False, "verify_tls": False},
+            {"verify_tls": False, "ca_pem": "untrusted-content"},
+        ):
+            result = self.save({**self.body, **changes})
+            self.assertEqual(result.status_code, 422, result.text)
+        self.factory.assert_not_called()
+
+    def test_h3c_bootstrap_from_site_variables_and_db_precedence(self):
+        variables = {
+            "MARKET_STORAGE_MODE": "h3c", "MARKET_S3_ENDPOINT": "precreated.object.internal:8083",
+            "MARKET_S3_BUCKET": "precreated", "MARKET_S3_REGION": "default",
+            "MARKET_S3_SECURE": "true", "MARKET_S3_VERIFY_TLS": "false",
+            "MARKET_S3_ADDRESSING_STYLE": "bucket_domain",
+            "MARKET_S3_ACCESS_KEY": "env-access", "MARKET_S3_SECRET_KEY": "env-secret",
+        }
+        with patch.dict(os.environ, variables):
+            current = self.api.get(object_storage.ROUTE)
+            self.assertEqual(current.status_code, 200, current.text)
+            self.assertEqual(current.json()["source"], "environment")
+            self.assertEqual(current.json()["bucket"], "precreated")
+            self.assertFalse(current.json()["verify_tls"])
+            self.assertNotIn("env-secret", current.text)
+            with self.session() as db:
+                storage = object_storage.open_storage(db, self.ns)
+            self.assertFalse(storage.allow_bucket_creation)
+            self.assertEqual(self.factory.call_args.args[0], "object.internal:8083")
+            self.assertEqual(self.factory.call_args.kwargs["region"], "default")
+            self.assertEqual(self.save().status_code, 200)
+            self.assertEqual(self.api.get(object_storage.ROUTE).json()["source"], "database")
+            with self.session() as db:
+                self.assertEqual(object_storage.open_storage(db, self.ns).bucket, self.body["bucket"])
 
     def test_provider_probe_rejects_range_incompatible_replies(self):
         self.mock_storage.get_object.return_value.status = 200
