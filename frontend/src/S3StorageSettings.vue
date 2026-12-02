@@ -5,7 +5,7 @@ import ActionDialog from './ActionDialog.vue';
 
 const props = defineProps({ api: { type: Object, required: true } });
 const saved = ref(null);
-const form = reactive({ provider: 'minio', endpoint: '', secure: true, addressing_style: 'path', verify_tls: true, region: '', bucket: '', ca_pem: '', auth_mode: 'ak_sk_v4', access_key: '', secret_key: '' });
+const form = reactive({ provider: 'minio', endpoint: '', secure: true, addressing_style: 'path', verify_tls: true, region: '', bucket: '', ca_pem: '', auth_mode: 'ak_sk_v4', auto_create_bucket: true, access_key: '', secret_key: '' });
 const busy = ref('');
 const error = ref('');
 const message = ref('');
@@ -17,16 +17,25 @@ watch(() => form.provider, provider => {
   if (provider !== 'h3c') {
     form.addressing_style = 'path';
     form.verify_tls = true;
+    form.auto_create_bucket = true;
+  } else {
+    form.addressing_style = 'virtual';
+    form.auto_create_bucket = false;
   }
 }, { flush: 'sync' });
 
 function reset(data) {
+  const legacyPrefix = `${data.bucket}.`;
+  if (data.addressing_style === 'bucket_domain' && data.endpoint.toLowerCase().startsWith(legacyPrefix)) {
+    data = { ...data, endpoint: data.endpoint.slice(legacyPrefix.length), addressing_style: 'virtual' };
+  }
   saved.value = data;
   Object.assign(form, {
     provider: data.provider, endpoint: data.endpoint, secure: data.secure,
     addressing_style: data.addressing_style ?? 'path', verify_tls: data.verify_tls ?? true,
     region: data.region, bucket: data.bucket, ca_pem: data.ca_pem || '',
-    auth_mode: 'ak_sk_v4', access_key: '', secret_key: '',
+    auth_mode: 'ak_sk_v4', auto_create_bucket: data.provider === 'minio' && data.auto_create_bucket !== false,
+    access_key: '', secret_key: '',
   });
 }
 
@@ -56,11 +65,12 @@ function payload() {
   if (!endpoint || /[\s/\\?#@]/.test(endpoint) || endpoint.includes('://')) throw new Error('Endpoint 请填写主机名或主机名加端口，不含协议和路径');
   if (!form.bucket.trim()) throw new Error('请填写 Bucket');
   if (form.provider === 'h3c' && !form.region.trim()) throw new Error('H3C 必须填写 Region，并使用已创建的 Bucket');
-  if (!['path', 'bucket_domain'].includes(form.addressing_style)) throw new Error('请选择有效的寻址方式');
-  if (form.provider !== 'h3c' && (form.addressing_style !== 'path' || !form.verify_tls)) throw new Error('仅 H3C 支持桶域名寻址或关闭 HTTPS 证书验证');
+  if (!['path', 'virtual'].includes(form.addressing_style)) throw new Error('请选择有效的寻址方式');
+  if (form.addressing_style === 'virtual' && endpoint.toLowerCase().startsWith(`${form.bucket.trim()}.`)) throw new Error('请填写不含桶名前缀的服务 Endpoint');
+  if (form.provider !== 'h3c' && !form.verify_tls) throw new Error('仅 H3C 支持关闭 HTTPS 证书验证');
   if (Boolean(form.access_key) !== Boolean(form.secret_key)) throw new Error('Access Key 和 Secret Key 必须同时填写');
   if (!canKeepCredentials.value && (!form.access_key || !form.secret_key)) throw new Error('当前连接需要填写 Access Key 和 Secret Key');
-  const result = { provider: form.provider, endpoint, secure: form.secure, addressing_style: form.addressing_style, verify_tls: form.verify_tls, region: form.region.trim(), bucket: form.bucket.trim(), ca_pem: form.secure && form.verify_tls ? form.ca_pem.trim() : '', auth_mode: 'ak_sk_v4' };
+  const result = { provider: form.provider, endpoint, secure: form.secure, addressing_style: form.addressing_style, verify_tls: form.verify_tls, region: form.region.trim(), bucket: form.bucket.trim(), ca_pem: form.secure && form.verify_tls ? form.ca_pem.trim() : '', auth_mode: 'ak_sk_v4', auto_create_bucket: form.provider === 'minio' && form.auto_create_bucket };
   if (form.access_key && form.secret_key) Object.assign(result, { access_key: form.access_key, secret_key: form.secret_key });
   return result;
 }
@@ -123,12 +133,13 @@ onMounted(load);
       <fieldset :disabled="!!busy">
         <div class="form-grid">
           <label>存储提供商<select v-model="form.provider"><option value="minio">MinIO</option><option value="h3c">新华三 H3C S3</option></select></label>
-          <label>存储访问地址<input v-model="form.endpoint" required placeholder="s3.example.com:9000" /></label>
+          <label>服务 Endpoint<input v-model="form.endpoint" required :placeholder="form.provider === 'h3c' ? 'tdbn.object.com:8083' : 's3.example.com:9000'" /></label>
           <label>Region<input v-model="form.region" :required="form.provider === 'h3c'" placeholder="存储服务所在区域" /></label>
           <label>{{ form.provider === "h3c" ? "华三预设私有桶" : "存储桶" }}<input v-model="form.bucket" required placeholder="存储桶名称" /></label>
         </div>
-        <label v-if="form.provider === 'h3c'">寻址方式<select v-model="form.addressing_style"><option value="path">路径寻址（默认）</option><option value="bucket_domain">桶域名寻址</option></select></label>
-        <p v-if="form.provider === 'h3c' && form.addressing_style === 'bucket_domain'" class="muted">桶域名模式：存储访问地址填写完整 gzlsjj.tdbn.object.com:8083，Bucket 填写 gzlsjj。驱动直接使用该域名，不会在路径中重复添加 Bucket。</p>
+        <label>寻址方式<select v-model="form.addressing_style"><option value="path">路径式寻址</option><option value="virtual">虚拟主机式寻址</option></select></label>
+        <p v-if="form.addressing_style === 'virtual'" class="muted">Endpoint 填写服务域名和端口，例如 tdbn.object.com:8083。桶名独立填写，SDK 生成实际对象域名。</p>
+        <label v-if="form.provider === 'minio'" class="checkbox-line"><input v-model="form.auto_create_bucket" type="checkbox" />桶不存在时自动创建</label>
         <label class="checkbox-line"><input v-model="form.secure" type="checkbox" />使用 HTTPS</label>
         <p v-if="form.provider === 'h3c'" class="muted">H3C 需使用预先创建的 Bucket，并明确填写 Region。</p>
         <label v-if="form.provider === 'h3c'" class="checkbox-line"><input v-model="form.verify_tls" type="checkbox" :disabled="!form.secure" />验证 HTTPS 证书</label>

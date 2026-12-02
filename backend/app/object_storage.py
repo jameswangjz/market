@@ -5,11 +5,13 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import re
 import secrets
 import ssl
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 from typing import Literal
 from urllib.parse import urlsplit
@@ -26,6 +28,7 @@ ROUTE = "/api/admin/settings/s3-storage"
 DEV_SIGNING_KEY = "market-development-secret-change-me"
 PROBE_PAYLOAD = b"market-s3-storage-check"
 CERTIFICATE = re.compile(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----")
+logger = logging.getLogger(__name__)
 
 
 class Settings(BaseModel):
@@ -33,11 +36,12 @@ class Settings(BaseModel):
     endpoint: str = Field(max_length=260)
     secure: StrictBool = False
     verify_tls: StrictBool = True
-    addressing_style: Literal["path", "bucket_domain"] = "path"
+    addressing_style: Literal["path", "virtual", "bucket_domain"] = "path"
     region: str = Field(default="", max_length=64)
     bucket: str = Field(max_length=63)
     ca_pem: str = Field(default="", max_length=64 * 1024)
     auth_mode: Literal["ak_sk_v4"] = "ak_sk_v4"
+    auto_create_bucket: StrictBool | None = None
 
 
 class SettingsBody(Settings):
@@ -56,7 +60,7 @@ class Storage:
         if self.client.bucket_exists(self.bucket):
             return
         if not self.allow_bucket_creation:
-            raise HTTPException(503, "预建的华三 S3 私有桶不可用")
+            raise HTTPException(503, "预建的对象存储桶不可用")
         self.client.make_bucket(self.bucket)
 
 
@@ -79,26 +83,28 @@ def _environment_bool(key, default):
 
 def _from_environment(ns):
     mode = os.getenv("MARKET_STORAGE_MODE", "minio").strip().lower()
-    if mode == "minio":
+    if mode in {"minio", "builtin_minio"}:
         config = Settings(endpoint=ns.get("MINIO_ENDPOINT", ""), bucket=ns.get("MINIO_BUCKET", "market-files"))
         return config, (ns.get("MINIO_ACCESS_KEY", ""), ns.get("MINIO_SECRET_KEY", ""))
-    if mode != "h3c":
-        raise HTTPException(503, "MARKET_STORAGE_MODE 仅支持 minio 或 h3c")
+    if mode not in {"h3c", "h3c_s3", "external_minio"}:
+        raise HTTPException(503, "MARKET_STORAGE_MODE 支持 builtin_minio、external_minio 和 h3c_s3")
+    provider = "minio" if mode == "external_minio" else "h3c"
     try:
         settings = Settings(
-            provider="h3c", endpoint=os.getenv("MARKET_S3_ENDPOINT", ""),
+            provider=provider, endpoint=os.getenv("MARKET_S3_ENDPOINT", ""),
             region=os.getenv("MARKET_S3_REGION", ""), bucket=os.getenv("MARKET_S3_BUCKET", ""),
             secure=_environment_bool("MARKET_S3_SECURE", "true"),
             verify_tls=_environment_bool("MARKET_S3_VERIFY_TLS", "true"),
-            addressing_style=os.getenv("MARKET_S3_ADDRESSING_STYLE", "path"),
+            addressing_style=os.getenv("MARKET_S3_ADDRESSING_STYLE", "virtual" if mode == "h3c_s3" else "path"),
             ca_pem=os.getenv("MARKET_S3_CA_PEM", ""),
+            auto_create_bucket=False,
         )
     except ValidationError as exc:
-        raise HTTPException(503, "部署环境中的新华三 S3 参数无效") from exc
+        raise HTTPException(503, "部署环境中的外部对象存储参数无效") from exc
     config = _validate(settings)
     credentials = (os.getenv("MARKET_S3_ACCESS_KEY", ""), os.getenv("MARKET_S3_SECRET_KEY", ""))
     if not _valid_credentials(*credentials):
-        raise HTTPException(503, "请通过部署 Secret 配置有效的新华三 S3 AK/SK")
+        raise HTTPException(503, "请通过部署 Secret 配置有效的对象存储 AK/SK")
     return config, credentials
 
 
@@ -111,7 +117,8 @@ def _setting(db, ns):
 
 
 def _public(config, credentials_configured, source):
-    return {**config.model_dump(), "credentials_configured": credentials_configured, "source": source}
+    return {**config.model_dump(), "auto_create_bucket": _auto_create(config),
+            "credentials_configured": credentials_configured, "source": source}
 
 
 def _stored(row, ns):
@@ -119,7 +126,7 @@ def _stored(row, ns):
         config, credentials = _from_environment(ns)
         return config, credentials
     values = json.loads(row.setting_value)
-    return Settings.model_validate(values["config"]), values["encrypted_credentials"]
+    return _canonical_config(Settings.model_validate(values["config"])), values["encrypted_credentials"]
 
 
 def _cipher(ns):
@@ -156,7 +163,7 @@ def _tls_context(ca_pem, verify=True):
 
 
 def _client_endpoint(config):
-    if config.addressing_style == "path":
+    if config.addressing_style != "bucket_domain":
         return config.endpoint
     prefix = config.bucket + "."
     endpoint = urlsplit("//" + config.endpoint)
@@ -167,7 +174,23 @@ def _client_endpoint(config):
     return host + (f":{endpoint.port}" if endpoint.port else "")
 
 
+def _canonical_config(config):
+    if config.addressing_style != "bucket_domain":
+        return config
+    return config.model_copy(update={"endpoint": _client_endpoint(config), "addressing_style": "virtual"})
+
+
+def _auto_create(config):
+    return config.provider == "minio" and config.auto_create_bucket is not False
+
+
+@lru_cache(maxsize=16)
+def _warn_unverified_gateway(endpoint):
+    logger.warning("S3 certificate verification is disabled for object storage endpoint %s", endpoint)
+
+
 def _connect(config, credentials, ns, timeout=None):
+    config = _canonical_config(config)
     args = dict(access_key=credentials[0], secret_key=credentials[1], secure=config.secure)
     if config.region:
         args["region"] = config.region
@@ -176,6 +199,7 @@ def _connect(config, credentials, ns, timeout=None):
         if config.secure:
             http_options["ssl_context"] = _tls_context(config.ca_pem, config.verify_tls)
             if not config.verify_tls:
+                _warn_unverified_gateway(config.endpoint)
                 http_options.update(cert_reqs=ssl.CERT_NONE, assert_hostname=False)
         if timeout is not None:
             http_options.update(timeout=timeout, retries=False)
@@ -183,9 +207,9 @@ def _connect(config, credentials, ns, timeout=None):
             http_options["timeout"] = Timeout(connect=5, read=300)
         args["http_client"] = PoolManager(**http_options)
     client = ns["Minio"](_client_endpoint(config), **args)
-    if config.addressing_style == "bucket_domain":
+    if config.addressing_style == "virtual":
         client.enable_virtual_style_endpoint()
-    return Storage(client, config.bucket, config.provider == "minio")
+    return Storage(client, config.bucket, _auto_create(config))
 
 
 def open_storage(db, ns, *, writing=False, required=True, timeout=None):
@@ -227,8 +251,17 @@ def _validate(body):
         raise HTTPException(422, "Region 须使用小写字母、数字和连字符")
     if body.provider == "h3c" and not region:
         raise HTTPException(422, "请选择华三网关要求的 Region")
+    if body.provider == "h3c" and body.auto_create_bucket:
+        raise HTTPException(422, "新华三 S3 必须使用预建桶")
     if body.addressing_style == "bucket_domain" and body.provider != "h3c":
         raise HTTPException(422, "桶专用域名模式仅适用于新华三 S3")
+    if body.addressing_style == "virtual":
+        if "." not in host or re.fullmatch(r"[\d.]+", host) or ":" in host:
+            raise HTTPException(422, "虚拟主机式寻址需要服务级域名")
+        if host.startswith(bucket + "."):
+            raise HTTPException(422, "虚拟主机式寻址的服务 Endpoint 不应含桶名前缀")
+        if body.secure and "." in bucket:
+            raise HTTPException(422, "HTTPS 虚拟主机式寻址需要不含点号的桶名")
     if not body.verify_tls and (body.provider != "h3c" or not body.secure):
         raise HTTPException(422, "仅新华三 S3 的 HTTPS 连接可关闭证书校验")
     ca_pem = body.ca_pem.strip()
@@ -238,9 +271,9 @@ def _validate(body):
         _tls_context(ca_pem)
     settings = Settings(provider=body.provider, endpoint=endpoint, secure=body.secure,
                         verify_tls=body.verify_tls, addressing_style=body.addressing_style,
-                        region=region, bucket=bucket, ca_pem=ca_pem, auth_mode=body.auth_mode)
-    _client_endpoint(settings)
-    return settings
+                        region=region, bucket=bucket, ca_pem=ca_pem, auth_mode=body.auth_mode,
+                        auto_create_bucket=body.auto_create_bucket)
+    return _canonical_config(settings)
 
 
 def _valid_credentials(access_key, secret_key):
@@ -251,6 +284,8 @@ def _valid_credentials(access_key, secret_key):
 
 def _candidate(body, previous, stored, ns):
     config = _validate(body)
+    if body.auto_create_bucket is None and config.provider == previous.provider:
+        config = config.model_copy(update={"auto_create_bucket": previous.auto_create_bucket})
     access_key = body.access_key.get_secret_value() if body.access_key else ""
     secret_key = body.secret_key.get_secret_value() if body.secret_key else ""
     if access_key or secret_key:

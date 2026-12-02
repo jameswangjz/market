@@ -18,7 +18,8 @@ from app import object_storage
 
 
 @pytest.mark.filterwarnings("ignore:Unverified HTTPS request")
-def test_external_bucket_domain_wire_requests(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_external_bucket_domain_wire_requests(tmp_path, monkeypatch, legacy):
     requests = []
     objects = {}
     expected_host = "gzlsjj.s3.internal"
@@ -93,8 +94,9 @@ def test_external_bucket_domain_wire_requests(tmp_path, monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lookup)
     try:
         cfg = object_storage._validate(object_storage.Settings(
-            provider="h3c", endpoint=f"{expected_host}:{server.server_port}",
-            secure=True, addressing_style="bucket_domain", verify_tls=False,
+            provider="h3c",
+            endpoint=f"{expected_host if legacy else 's3.internal'}:{server.server_port}",
+            secure=True, addressing_style="bucket_domain" if legacy else "virtual", verify_tls=False,
             region="default", bucket="gzlsjj",
         ))
         storage = object_storage._connect(cfg, ("test-ak", "test-sk"), {"Minio": Minio}, timeout=3)

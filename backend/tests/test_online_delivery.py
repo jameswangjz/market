@@ -86,8 +86,11 @@ class OnlineDeliveryTests(unittest.TestCase):
             self.request('GET', path, actor=actor, expected=403)
         for actor in ('member', 'outsider'):
             self.request('GET', download, actor=actor, expected=403)
-        response = self.client.get(download, headers={'Authorization': 'Bearer '+self.tokens['buyer_admin']})
+        self.storage.get_object.return_value.read.side_effect = [b'x', b'']
+        response = self.client.get(download, headers={'Authorization': 'Bearer '+self.tokens['buyer_admin'],
+                                                      'Range': 'bytes=0-0'})
         self.assertEqual((response.status_code, response.content), (200, b'x'))
+        self.assertNotIn('Content-Range', response.headers)
         self.request('GET', download, expected=429)
         result = self.request('GET', path)
         self.assertFalse(result['ready'])

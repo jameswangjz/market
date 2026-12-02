@@ -251,7 +251,7 @@ class FileWorkflowTests(unittest.TestCase):
             self.request('GET', f'/api/orders/{oid}/product-files', expected=409 if denied else 200)
             self.request('GET', f'/api/orders/{oid}/product-files', actor='ops', expected=200)
             storage = MagicMock()
-            storage.get_object.return_value.read.return_value = b'x'
+            storage.get_object.return_value.read.side_effect = [b'x', b'']
             with patch.dict(vars(self.m), MINIO_ENDPOINT='local-test:9000', Minio=lambda *_a, **_kw: storage):
                 self.request('GET', f'/api/files/product_data/download?order_id={oid}',
                              expected=409 if denied else 200)

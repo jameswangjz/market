@@ -1,6 +1,7 @@
 """Production metering routes, FK-enabled isolated SQLite; no startup or network."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -216,7 +217,9 @@ class SettlementMeteringTests(unittest.TestCase):
         return storage
 
     def download(self, oid, storage, actor="buyer", expected=200):
-        with patch.object(self.m, "MINIO_ENDPOINT", "storage.invalid"), patch.object(self.m, "Minio", return_value=storage):
+        with (BytesIO(b"actual content") as data, patch.object(self.m, "MINIO_ENDPOINT", "storage.invalid"),
+              patch.object(self.m, "Minio", return_value=storage)):
+            storage.get_object.return_value.read.side_effect = data.read
             response = self.client.get(f"/api/files/product_data/download?order_id={oid}", headers={"Authorization": "Bearer " + self.tokens[actor]})
         self.assertEqual(response.status_code, expected, response.text)
         return response
@@ -248,6 +251,20 @@ class SettlementMeteringTests(unittest.TestCase):
         self.download(oid, storage)
         self.download(oid, storage, expected=429)
         self.assertEqual(len([item for item in self.measurements(oid) if item["measurement_type"] == "download"]), 1)
+
+    def test_storage_read_failure_after_first_chunk_does_not_meter_download(self):
+        oid = self.create_order()
+        storage = self.product_file(oid)
+        stream = storage.get_object.return_value
+        stream.close.reset_mock()
+        stream.release_conn.reset_mock()
+        stream.read.side_effect = [b"partial", OSError("read interrupted")]
+        with (patch.object(self.m, "MINIO_ENDPOINT", "storage.invalid"),
+              patch.object(self.m, "Minio", return_value=storage)):
+            self.request("GET", f"/api/files/product_data/download?order_id={oid}", expected=404)
+        stream.close.assert_called_once()
+        stream.release_conn.assert_called_once()
+        self.assertFalse(any(item["measurement_type"] == "download" for item in self.measurements(oid)))
 
     def test_payment_measurement_business_and_notifications_roll_back_together(self):
         oid = self.create_order()

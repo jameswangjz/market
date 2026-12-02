@@ -1,3 +1,4 @@
+import json
 import os
 import ssl
 from types import SimpleNamespace
@@ -145,8 +146,8 @@ class StorageSettingsTests(unittest.TestCase):
                   "addressing_style": "bucket_domain", "verify_tls": False}
         result = self.save(change)
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(result.json()["endpoint"], change["endpoint"])
-        self.assertEqual(result.json()["addressing_style"], "bucket_domain")
+        self.assertEqual(result.json()["endpoint"], "h3c.internal:8083")
+        self.assertEqual(result.json()["addressing_style"], "virtual")
         self.assertFalse(result.json()["verify_tls"])
         self.mock_storage.enable_virtual_style_endpoint.assert_called_once_with()
         self.assertEqual(self.factory.call_args.args[0], "h3c.internal:8083")
@@ -164,6 +165,9 @@ class StorageSettingsTests(unittest.TestCase):
     def test_bucket_domain_and_tls_config_validation(self):
         for changes in (
             {"addressing_style": "bucket_domain"},
+            {"addressing_style": "virtual", "endpoint": "market-data.h3c.internal:443", "bucket": "market-data"},
+            {"addressing_style": "virtual", "endpoint": "10.0.0.1:8083", "bucket": "market-data"},
+            {"auto_create_bucket": True},
             {"provider": "minio", "verify_tls": False},
             {"secure": False, "verify_tls": False},
             {"verify_tls": False, "ca_pem": "untrusted-content"},
@@ -171,6 +175,23 @@ class StorageSettingsTests(unittest.TestCase):
             result = self.save({**self.body, **changes})
             self.assertEqual(result.status_code, 422, result.text)
         self.factory.assert_not_called()
+
+    def test_legacy_database_settings_can_be_saved_canonically_with_existing_credentials(self):
+        legacy = dict(provider="h3c", endpoint="market-data.h3c.internal:8083",
+                      addressing_style="bucket_domain", secure=True, region="default", bucket="market-data")
+        encrypted = object_storage._cipher(self.ns).encrypt(json.dumps(["legacy-access", "legacy-secret"]).encode()).decode()
+        with self.session.begin() as db:
+            db.add(Setting(setting_key=object_storage.SETTING_KEY, is_secret=True, updated_by="legacy",
+                           setting_value=json.dumps(dict(config=legacy, encrypted_credentials=encrypted))))
+            db.add(File(object_name="existing", size=10, status="active"))
+        reply = self.api.get(object_storage.ROUTE)
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.json()["endpoint"], "h3c.internal:8083")
+        self.assertEqual(reply.json()["addressing_style"], "virtual")
+        saved = self.save({**legacy, "endpoint": "h3c.internal:8083", "addressing_style": "virtual"})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.mock_storage.list_objects.assert_not_called()
+        self.assertEqual(self.factory.call_args.kwargs["access_key"], "legacy-access")
 
     def test_h3c_bootstrap_from_site_variables_and_db_precedence(self):
         variables = {
@@ -196,6 +217,21 @@ class StorageSettingsTests(unittest.TestCase):
             self.assertEqual(self.api.get(object_storage.ROUTE).json()["source"], "database")
             with self.session() as db:
                 self.assertEqual(object_storage.open_storage(db, self.ns).bucket, self.body["bucket"])
+
+    def test_h3c_s3_defaults_to_virtual_and_external_minio_requires_precreated_bucket(self):
+        shared = {"MARKET_S3_ENDPOINT": "object.internal:8083", "MARKET_S3_BUCKET": "precreated",
+                  "MARKET_S3_REGION": "default", "MARKET_S3_ACCESS_KEY": "env-access",
+                  "MARKET_S3_SECRET_KEY": "env-secret"}
+        for mode, style in (("h3c_s3", "virtual"), ("external_minio", "path")):
+            with patch.dict(os.environ, {**shared, "MARKET_STORAGE_MODE": mode}, clear=True):
+                self.assertEqual(self.api.get(object_storage.ROUTE).json()["addressing_style"], style)
+                with self.session() as db:
+                    storage = object_storage.open_storage(db, self.ns)
+                self.assertFalse(storage.allow_bucket_creation)
+                self.mock_storage.bucket_exists.return_value = False
+                with self.assertRaises(object_storage.HTTPException):
+                    storage.ensure_bucket()
+                self.mock_storage.make_bucket.assert_not_called()
 
     def test_provider_probe_rejects_range_incompatible_replies(self):
         self.mock_storage.get_object.return_value.status = 200

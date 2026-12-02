@@ -70,8 +70,14 @@ class EnterpriseConsoleScopeTests(harness.AcceptanceHTTPCase):
         self.assertEqual(self.request("GET", "/api/dashboard", actor="platform")["metrics"]["revenue"], 1020)
 
     def test_provider_admin_downloads_own_file_without_order_member_is_denied(self):
-        payload = SimpleNamespace(read=lambda: b"provider-owned", close=lambda: None, release_conn=lambda: None)
-        client = SimpleNamespace(get_object=Mock(return_value=payload))
+        def response(*args, offset=0, length=None):
+            data = b"provider-owned"
+            end = offset + length if length else len(data)
+            return Mock(
+                read=BytesIO(data[offset:end]).read, status=206 if length else 200,
+                headers={"Content-Range": f"bytes {offset}-{end - 1}/{len(data)}"} if length else {},
+            )
+        client = SimpleNamespace(get_object=Mock(side_effect=response), stat_object=Mock(return_value=SimpleNamespace(size=14)))
         self.network.enter_context(patch.object(self.m, "Minio", return_value=client))
         self.network.enter_context(patch.object(self.m, "MINIO_ENDPOINT", "storage.invalid"))
         self.network.enter_context(patch.object(self.m, "MINIO_BUCKET", "test-bucket"))
@@ -84,6 +90,14 @@ class EnterpriseConsoleScopeTests(harness.AcceptanceHTTPCase):
             headers={"Authorization": "Bearer " + self.tokens["provider"]})
         self.assertEqual(allowed.status_code, 200, allowed.text)
         self.assertEqual(allowed.content, b"provider-owned")
+        partial = self.client.get("/api/files/provider-private-file/download?enterprise_id=provider_tenant",
+            headers={"Authorization": "Bearer " + self.tokens["provider"], "Range": "bytes=0-7"})
+        self.assertEqual((partial.status_code, partial.content), (206, b"provider"))
+        self.assertEqual(partial.headers["Content-Range"], "bytes 0-7/14")
+        invalid = self.client.get("/api/files/provider-private-file/download?enterprise_id=provider_tenant",
+            headers={"Authorization": "Bearer " + self.tokens["provider"], "Range": "bytes=20-30"})
+        self.assertEqual(invalid.status_code, 416)
+        self.assertEqual(invalid.headers["Content-Range"], "bytes */14")
         denied = self.client.get("/api/files/provider-private-file/download?enterprise_id=provider_tenant",
             headers={"Authorization": "Bearer " + self.tokens["buyer"]})
         self.assertEqual(denied.status_code, 403, denied.text)

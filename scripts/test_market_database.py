@@ -117,28 +117,33 @@ class DatabaseInstallationTests(unittest.TestCase):
                           gateway_url="http://gateway.example", clamav_seeded=False)
         access = self.root / "s3-access"
         access.write_text("fixture-access\n")
-        settings = {"MARKET_STORAGE_MODE": "h3c", "MARKET_S3_ENDPOINT": "s3.example",
+        settings = {"MARKET_STORAGE_MODE": "h3c_s3", "MARKET_S3_ENDPOINT": "s3.example",
                     "MARKET_S3_BUCKET": "market", "MARKET_S3_ACCESS_KEY_FILE": str(access),
                     "MARKET_S3_ACCESS_KEY": "ignored-env-value", "MARKET_S3_SECRET_KEY": "fixture-secret",
-                    "MARKET_S3_CA_PEM": "fixture-ca", "MARKET_S3_ADDRESSING_STYLE": "bucket_domain",
-                    "MARKET_S3_VERIFY_TLS": "false"}
+                    "MARKET_S3_CA_PEM": "fixture-ca", "MARKET_S3_REGION": "default"}
         minio = {("Deployment", "market-minio"), ("Service", "market-minio"),
                  ("PersistentVolumeClaim", "market-minio-data")}
-        for mode in ("h3c", "minio"):
-            with patch.dict("os.environ", dict(settings, MARKET_STORAGE_MODE=mode), clear=True):
+        for mode in ("h3c", "minio", "builtin_minio", "h3c_s3", "external_minio"):
+            builtin = mode in {"minio", "builtin_minio"}
+            variant = dict(settings, MARKET_STORAGE_MODE=mode)
+            if mode == "h3c":
+                variant.update(MARKET_S3_ENDPOINT="market.s3.example", MARKET_S3_ADDRESSING_STYLE="bucket_domain")
+            with patch.dict("os.environ", variant, clear=True):
                 make_site(args)
             foundation_text = (self.root / "foundation.yaml").read_text()
             foundation = list(yaml.safe_load_all(foundation_text))
-            self.assertEqual(identities(foundation) & minio, minio if mode == "minio" else set())
+            self.assertEqual(identities(foundation) & minio, minio if builtin else set())
             config = next(o["data"] for o in foundation if o["metadata"]["name"] == "market-config")
             self.assertEqual(config["MARKET_STORAGE_MODE"], mode)
-            if mode == "h3c":
+            if not builtin:
                 self.assertEqual(config["MINIO_ENDPOINT"], "")
                 self.assertEqual(config["MARKET_S3_SECURE"], "true")
                 self.assertEqual(config["MARKET_S3_CA_PEM"], "fixture-ca")
+                self.assertEqual(config["MARKET_S3_ADDRESSING_STYLE"],
+                                 {"h3c": "bucket_domain", "h3c_s3": "virtual", "external_minio": "path"}[mode])
             site = list(yaml.safe_load_all((self.root / "site-secrets.yaml").read_text()))
             s3 = [o for o in site if o["metadata"]["name"] == "market-s3-credentials"]
-            self.assertEqual(len(s3), int(mode == "h3c"))
+            self.assertEqual(len(s3), int(not builtin))
             if s3:
                 self.assertEqual(s3[0]["stringData"], {"MARKET_S3_ACCESS_KEY": "fixture-access",
                                                        "MARKET_S3_SECRET_KEY": "fixture-secret"})
@@ -155,7 +160,7 @@ class DatabaseInstallationTests(unittest.TestCase):
                                          "message-center-worker", "message-center-cleanup",
                                          "ticket-sla-monitor", "api-provider-expiry",
                                          "application-health", "sla-online-monitor"}
-                             if mode == "h3c" else set())
+                             if not builtin else set())
             for value in ("fixture-access", "fixture-secret", "ignored-env-value"):
                 for text in (foundation_text, flux_text, (self.root / "site-credentials.json").read_text()):
                     self.assertNotIn(value, text)
@@ -166,7 +171,10 @@ class DatabaseInstallationTests(unittest.TestCase):
                  "MARKET_S3_SECRET_KEY": "fixture-secret"}
         for changes in ({"MARKET_STORAGE_MODE": "unknown"}, {"MARKET_S3_ENDPOINT": ""},
                         {"MARKET_S3_BUCKET": ""}, {"MARKET_S3_SECURE": "false"},
-                        {"MARKET_S3_VERIFY_TLS": "invalid"}, {"MARKET_S3_ADDRESSING_STYLE": "virtual"},
+                        {"MARKET_S3_VERIFY_TLS": "invalid"}, {"MARKET_S3_ADDRESSING_STYLE": "unknown"},
+                        {"MARKET_STORAGE_MODE": "h3c_s3"},
+                        {"MARKET_STORAGE_MODE": "h3c_s3", "MARKET_S3_REGION": "default",
+                         "MARKET_S3_ENDPOINT": "market.s3.example"},
                         {"MARKET_S3_ACCESS_KEY": ""}, {"MARKET_S3_SECRET_KEY": ""}):
             with self.subTest(changes=changes), patch.dict("os.environ", dict(valid, **changes), clear=True):
                 with self.assertRaises(ValueError):

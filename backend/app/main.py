@@ -5,6 +5,7 @@ import hmac
 import json
 import calendar
 import csv
+from contextlib import ExitStack
 from contextvars import ContextVar
 import os
 import re
@@ -34,7 +35,7 @@ import jwt
 import redis
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from minio import Minio
 from PIL import Image
@@ -42,10 +43,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, and_, case, create_engine, func, inspect, or_, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
+from starlette.background import BackgroundTask
 from .enterprise_console_scope import resolve_enterprise_membership, require_enterprise_super_admin, require_enterprise_editor
 from .console_business_scope import resolve_business_scope, order_predicate, audit_predicate
 from .enterprise_settlement_scope import settlement_access, proposal_identity, require_counterparty, proposal_amounts, workflow_actions
 from . import settlement_finance_adapter
+from .object_download import CHUNK_SIZE, buffer_download, byte_range, close_object, read_chunks
 from .object_storage import install as install_object_storage, open_storage
 
 
@@ -7976,28 +7979,59 @@ def download_file(file_id: str, request: Request, order_id: str = "", enterprise
             if not provider_admin:
                 raise HTTPException(403, "只有所选企业的已验证管理员可以下载提供方产品文件")
             order = None
-    storage = open_storage(db, globals())
-    try:
-        response = storage.client.get_object(storage.bucket, item.object_name)
-        content = response.read()
-        response.close()
-        response.release_conn()
-    except Exception as exc:
-        raise HTTPException(404, "文件内容不存在") from exc
-    if download_log:
-        download_log.success = True
-        download_log.detail = "下载成功"
-        db.add(download_log)
-        db.flush()
-        settlement_metering["record_download"](db, order, download_log, item, len(content))
-        audit(db, user.email or user.phone or user.id, "download_file", "file", item.id, item.original_name, category="delivery", business_domain="product", order_id=download_log.order_id)
-        db.commit()
-    if item.file_role == "delivery_attachment":
-        audit(db, user.email or user.phone or user.id, "download_delivery_attachment", "file", item.id,
-              item.original_name, category="delivery", business_domain="delivery", order_id=task.order_id)
-        db.commit()
     disposition = "attachment" if item.file_role == "delivery_attachment" else "inline"
-    return Response(content=content, media_type=item.content_type, headers={"Content-Disposition": f"{disposition}; filename=download; filename*=UTF-8''{quote(item.original_name)}", "X-Content-Type-Options": "nosniff"})
+    headers = {
+        "Content-Disposition": f"{disposition}; filename=download; filename*=UTF-8''{quote(item.original_name)}",
+        "X-Content-Type-Options": "nosniff",
+    }
+    storage = open_storage(db, globals())
+    with ExitStack() as resources:
+        status_code = 200
+        first = b""
+        try:
+            if download_log is not None:
+                response = storage.client.get_object(storage.bucket, item.object_name)
+                stream, size = buffer_download(response)
+                resources.callback(stream.close)
+                headers["Content-Length"] = str(size)
+            else:
+                headers["Accept-Ranges"] = "bytes"
+                range_header = request.headers.get("Range")
+                if range_header and not request.headers.get("If-Range"):
+                    size = storage.client.stat_object(storage.bucket, item.object_name).size
+                    start, end = byte_range(range_header, size)
+                    length = end - start + 1
+                    stream = storage.client.get_object(storage.bucket, item.object_name, offset=start, length=length)
+                    resources.callback(close_object, stream)
+                    content_range = f"bytes {start}-{end}/{size}"
+                    if stream.status != 206 or stream.headers.get("Content-Range") != content_range:
+                        raise HTTPException(502, "对象存储未返回请求的文件范围")
+                    headers.update({"Content-Range": content_range, "Content-Length": str(length)})
+                    status_code = 206
+                else:
+                    stream = storage.client.get_object(storage.bucket, item.object_name)
+                    resources.callback(close_object, stream)
+                first = stream.read(CHUNK_SIZE)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(404, "文件内容不存在") from exc
+        if download_log is not None:
+            download_log.success = True
+            download_log.detail = "下载成功"
+            db.add(download_log)
+            db.flush()
+            settlement_metering["record_download"](db, order, download_log, item, size)
+            audit(db, user.email or user.phone or user.id, "download_file", "file", item.id, item.original_name, category="delivery", business_domain="product", order_id=download_log.order_id)
+            db.commit()
+        if item.file_role == "delivery_attachment":
+            audit(db, user.email or user.phone or user.id, "download_delivery_attachment", "file", item.id, item.original_name, category="delivery", business_domain="delivery", order_id=task.order_id)
+            db.commit()
+        close = resources.pop_all().close
+        return StreamingResponse(
+            read_chunks(stream, first, close=close), status_code=status_code, media_type=item.content_type,
+            headers=headers, background=BackgroundTask(close),
+        )
 
 
 @app.get("/api/orders/{order_id}/product-files")

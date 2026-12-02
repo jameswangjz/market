@@ -59,26 +59,44 @@ def pod_template(obj):
 
 def storage_options():
     """Resolve site storage inputs, preferring credential input files."""
-    mode = os.environ.get("MARKET_STORAGE_MODE", "minio")
-    if mode not in {"minio", "h3c"}:
-        raise ValueError("MARKET_STORAGE_MODE must be minio or h3c")
+    mode = os.environ.get("MARKET_STORAGE_MODE", "minio").strip().lower()
+    if mode not in {"minio", "h3c", "builtin_minio", "external_minio", "h3c_s3"}:
+        raise ValueError("MARKET_STORAGE_MODE must be builtin_minio, external_minio or h3c_s3")
     config = {"MARKET_STORAGE_MODE": mode}
     values = {}
-    if mode == "h3c":
-        for key, default in (("ENDPOINT", ""), ("BUCKET", ""), ("REGION", "us-east-1"),
+    if mode in {"h3c", "h3c_s3", "external_minio"}:
+        legacy_region = "us-east-1" if mode == "h3c" else ""
+        default_style = "virtual" if mode == "h3c_s3" else "path"
+        for key, default in (("ENDPOINT", ""), ("BUCKET", ""), ("REGION", legacy_region),
                              ("SECURE", "true"), ("VERIFY_TLS", "true"),
-                             ("ADDRESSING_STYLE", "path"), ("CA_PEM", "")):
+                             ("ADDRESSING_STYLE", default_style), ("CA_PEM", "")):
             name = "MARKET_S3_" + key
             config[name] = os.environ.get(name, default)
-        for key in ("ENDPOINT", "BUCKET", "REGION"):
+        required = ("ENDPOINT", "BUCKET") if mode == "external_minio" else ("ENDPOINT", "BUCKET", "REGION")
+        for key in required:
             if not config["MARKET_S3_" + key].strip():
-                raise ValueError("MARKET_S3_" + key + " is required in h3c mode")
-        if config["MARKET_S3_SECURE"] != "true":
-            raise ValueError("MARKET_S3_SECURE must be true")
+                raise ValueError(f"MARKET_S3_{key} is required in {mode} mode")
+        if config["MARKET_S3_SECURE"] not in {"true", "false"} or (
+            mode != "external_minio" and config["MARKET_S3_SECURE"] != "true"
+        ):
+            raise ValueError("MARKET_S3_SECURE must be a boolean and must be true for H3C")
         if config["MARKET_S3_VERIFY_TLS"] not in {"true", "false"}:
             raise ValueError("MARKET_S3_VERIFY_TLS must be true or false")
-        if config["MARKET_S3_ADDRESSING_STYLE"] not in {"path", "bucket_domain"}:
-            raise ValueError("MARKET_S3_ADDRESSING_STYLE must be path or bucket_domain")
+        style = config["MARKET_S3_ADDRESSING_STYLE"]
+        if style not in {"path", "virtual", "bucket_domain"} or (
+            mode == "external_minio" and style == "bucket_domain"
+        ):
+            raise ValueError("Use path or virtual addressing, or bucket_domain for legacy H3C settings")
+        if style == "virtual" and config["MARKET_S3_ENDPOINT"].strip().lower().startswith(
+            config["MARKET_S3_BUCKET"].strip().lower() + "."
+        ):
+            raise ValueError("Virtual addressing requires a service endpoint without the bucket prefix")
+        if mode == "external_minio" and config["MARKET_S3_VERIFY_TLS"] != "true":
+            raise ValueError("External MinIO requires HTTPS certificate validation when using HTTPS")
+        if config["MARKET_S3_CA_PEM"].strip() and (
+            config["MARKET_S3_SECURE"] != "true" or config["MARKET_S3_VERIFY_TLS"] != "true"
+        ):
+            raise ValueError("A private CA requires HTTPS and certificate validation")
         for key in ("MARKET_S3_ACCESS_KEY", "MARKET_S3_SECRET_KEY"):
             filename = os.environ.get(key + "_FILE")
             value = Path(filename).read_text(encoding="utf-8").rstrip("\r\n") if filename else os.environ.get(key, "")
@@ -91,6 +109,7 @@ def storage_options():
 
 def make_site(args):
     storage_mode, storage_config, storage_credentials = storage_options()
+    builtin_minio = storage_mode in {"minio", "builtin_minio"}
     database, external_password = resolve_database(args)
     root = args.root
     tree = root / "source" / "k8s"
@@ -133,7 +152,7 @@ def make_site(args):
             ("market-oidc-credentials", "OIDC_CREDENTIAL_ENCRYPTION_KEY"),
         ]],
     ]
-    if storage_mode == "h3c":
+    if not builtin_minio:
         secrets_yaml.append(secret("market-s3-credentials", storage_credentials))
     size = {
         "market-clamav-data": "1Gi", "market-postgres-data": "5Gi", "market-redis-data": "2Gi",
@@ -143,7 +162,7 @@ def make_site(args):
     redis = load(tree / "redis-persistence.yaml")
     maintenance = load(tree / "redis-maintenance.yaml")
     claims = [get("PersistentVolumeClaim", name) for name in
-              (("market-clamav-data", "market-minio-data") if storage_mode == "minio" else ("market-clamav-data",))]
+              (("market-clamav-data", "market-minio-data") if builtin_minio else ("market-clamav-data",))]
     if database.local:
         claims.append(get("PersistentVolumeClaim", "market-postgres-data"))
     claims.extend(x for x in redis + maintenance if x["kind"] == "PersistentVolumeClaim")
@@ -154,7 +173,7 @@ def make_site(args):
         claim["spec"]["resources"]["requests"]["storage"] = size[claim["metadata"]["name"]]
     scanners = ("market-clamav", "market-presidio-analyzer")
     deps = (*scanners, "market-redis")
-    if storage_mode == "minio":
+    if builtin_minio:
         deps += ("market-minio",)
     if database.local:
         deps += ("market-postgres",)
@@ -237,7 +256,7 @@ def make_site(args):
                 storage_consumer = (name in {"market-api", "market-gateway"}
                                     or any(entry["name"] in {"MINIO_ACCESS_KEY", "MINIO_SECRET_KEY"}
                                            for entry in c.get("env", [])))
-                if storage_mode == "h3c" and name != "market-web" and storage_consumer:
+                if not builtin_minio and name != "market-web" and storage_consumer:
                     env.extend(env_ref(key, "market-s3-credentials") for key in storage_credentials)
                     env.extend({"name": key, "value": value} for key, value in storage_config.items())
                 # Older releases inherited the DSN from the ConfigMap.

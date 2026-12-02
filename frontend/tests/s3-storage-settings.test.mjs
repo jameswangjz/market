@@ -19,7 +19,7 @@ test('legacy defaults preserve CA and stored credentials', () => {
   assert.equal(body.ca_pem, 'PRIVATE CA');
   assert.equal('access_key' in body, false);
 });
-test('H3C test and save preserve HTTPS and exact bucket domain, clearing submitted CA', async () => {
+test('H3C test and save normalize a legacy bucket domain to a service endpoint', async () => {
   const h = harness({ ...legacy, provider: 'h3c', region: 'r', endpoint: 'gzlsjj.tdbn.object.com:8083', bucket: 'gzlsjj', addressing_style: 'bucket_domain', verify_tls: false });
   await h.submit('test');
   await h.submit('save');
@@ -28,10 +28,12 @@ test('H3C test and save preserve HTTPS and exact bucket domain, clearing submitt
   for (const [, body] of h.calls) {
     assert.equal(body.secure, true);
     assert.equal(body.verify_tls, false);
-    assert.equal(body.addressing_style, 'bucket_domain');
-    assert.equal(body.endpoint, 'gzlsjj.tdbn.object.com:8083');
+    assert.equal(body.addressing_style, 'virtual');
+    assert.equal(body.endpoint, 'tdbn.object.com:8083');
     assert.equal(body.bucket, 'gzlsjj');
     assert.equal(body.ca_pem, '');
+    assert.equal(body.auto_create_bucket, false);
+    assert.equal('access_key' in body, false);
   }
   assert.match(source, /:disabled="!form.secure \|\| !form.verify_tls"/);
 });
@@ -42,6 +44,10 @@ test('switching provider resets H3C-only options', async () => {
   assert.equal(h.form.addressing_style, 'path');
   assert.equal(h.form.verify_tls, true);
   assert.throws(() => h.payload(), /Access Key/);
+});
+test('external MinIO retains the pre-created bucket policy', () => {
+  const h = harness({ ...legacy, auto_create_bucket: false });
+  assert.equal(h.payload().auto_create_bucket, false);
 });
 test('test and save retain cross-field validation and reject unsupported combinations', async () => {
   for (const change of [{ addressing_style: 'bucket_domain' }, { verify_tls: false }, { addressing_style: 'invalid' }, { endpoint: 'https://host' }, { bucket: '' }, { access_key: 'only' }, { provider: 'h3c', region: '' }, { endpoint: 'changed.example.com' }]) {

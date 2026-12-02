@@ -6,6 +6,7 @@ Run: python -m unittest discover -s backend/tests -p test_order_fulfillment.py -
 """
 import importlib
 import json
+from io import BytesIO
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -609,7 +610,7 @@ class OrderFulfillmentTests(unittest.TestCase):
         oid = self.create()
         tid = self.seed_attachment(oid)
         storage = Mock()
-        storage.get_object.return_value.read.return_value = b"Evidence"
+        storage.get_object.side_effect = lambda *_: Mock(read=BytesIO(b"Evidence").read)
         with patch.object(self.m, "MINIO_ENDPOINT", "storage.invalid"), patch.object(self.m, "Minio", return_value=storage):
             for actor in ("buyer", "buyer_admin", "provider", "platform", "ops"):
                 items = self.request("GET", f"/api/delivery-tasks/{tid}/attachments", actor)["items"]
