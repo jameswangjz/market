@@ -98,11 +98,6 @@
   box-shadow: inset 3px 0 var(--brand-highlight);
 }
 
-[data-brand="ccteg"] .sidebar .nav-badge {
-  background: #fff;
-  color: var(--brand-ink);
-}
-
 [data-brand="ccteg"] .sidebar :focus-visible {
   outline-color: #b7e9fd;
 }

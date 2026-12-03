@@ -780,6 +780,10 @@ const visibleNav = computed(() => {
   const allowed = allowedBusinessViews(user.value, enterprise.value, businessView.value);
   return allowed ? (user.value?.platform_role ? base : nav.filter(item => item.key === 'earnings' ? base.some(entry => entry.key === 'earnings') : allowed.includes(item.key))) : base;
 });
+const sidebarNav = computed(() => visibleNav.value.filter(({ key }) => key !== "development"));
+const latestTaskUpdate = computed(() => (
+  Math.max(0, ...development.value.items.map(({ updated_at }) => Date.parse(updated_at)).filter(Number.isFinite))
+));
 const filteredProducts = computed(() => products.value);
 const filteredOrders = computed(() => orders.value);
 const filteredTasks = computed(() =>
@@ -3007,20 +3011,13 @@ onUnmounted(() => {
       </div>
       <nav>
         <button
-          v-for="item in visibleNav"
+          v-for="item in sidebarNav"
           :key="item.key"
           :class="['nav-item', { active: activeView === item.key }]"
           :title="item.label"
           @click="selectView(item.key)"
         >
-          <component :is="item.icon" :size="18" /><span v-if="!collapsed">{{
-            item.label
-          }}</span
-          ><span
-            v-if="item.key === 'development' && !collapsed"
-            class="nav-badge"
-            >{{ development.total }}</span
-          >
+          <component :is="item.icon" :size="18" /><span v-if="!collapsed">{{ item.label }}</span>
         </button>
       </nav>
       <div class="sidebar-bottom">
@@ -3346,10 +3343,7 @@ onUnmounted(() => {
               </div>
               <div class="task-register-tools">
                 <button type="button" class="icon-btn" :title="allSubtasksExpanded ? '折叠全部子步骤' : '展开全部子步骤'" :aria-label="allSubtasksExpanded ? '折叠全部子步骤' : '展开全部子步骤'" :aria-expanded="allSubtasksExpanded" :disabled="!hasVisibleSubtasks" @click="toggleAllSubtasks"><ChevronsUp v-if="allSubtasksExpanded" :size="17" /><ChevronsDown v-else :size="17" /></button>
-              <span class="sync-note"
-                ><span class="live-dot"></span>实时同步
-                {{ fmtDate(development.updated_at) }}</span
-              >
+                <span class="sync-note">任务最后更新 {{ fmtDate(latestTaskUpdate) }}</span>
               </div>
             </div>
             <div class="table-wrap">
