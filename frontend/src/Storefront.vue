@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from "vue";
 import { ArrowLeft, ArrowRight, Building2, Database, PackageCheck, RefreshCw, Search, ShoppingCart } from "lucide-vue-next";
+import { brand } from "./brand.js";
 import { consoleLoginUrl, navigate } from "./routes.js";
 import { buyerEligibility, createCheckoutClient, createCheckoutSession, createPublicStorefrontClient, isMonthlyDelivery } from "./checkoutClient.js";
 import "./storefront.css";
@@ -147,7 +148,13 @@ onUnmounted(() => { controller?.abort(); purchase.dispose(); });
 <template>
   <div class="store-shell">
     <header class="store-header">
-      <a href="/" class="store-brand" @click.prevent="navigate('/')"><span class="brand-mark">M</span><strong>market <small>数据与服务商城</small></strong></a>
+      <a href="/" class="store-brand" @click.prevent="navigate('/')">
+        <template v-if="brand.logo">
+          <img class="brand-lockup" :src="brand.logo.lockup" :alt="brand.name" width="878" height="240" />
+          <strong class="store-brand-label">数据与服务商城</strong>
+        </template>
+        <template v-else><span class="brand-mark">M</span><strong>market <small>数据与服务商城</small></strong></template>
+      </a>
       <a href="/console" class="secondary-btn" @click.prevent="navigate('/console')"><Building2 :size="16" />工作台登录</a>
     </header>
     <main class="store-content">

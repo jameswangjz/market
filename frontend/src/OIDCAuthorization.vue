@@ -55,6 +55,7 @@ export function createOIDCSession({ api, getContext, onChange, onNavigate }) {
 </script>
 
 <script setup>
+import { brand } from "./brand.js";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import axios from "axios";
 import { Check, X, RefreshCw, LogIn, ArrowLeft, ShieldCheck } from "lucide-vue-next";
@@ -92,7 +93,11 @@ onUnmounted(() => { session.dispose(); window.removeEventListener("storage", syn
 
 <template>
   <main class="oidc-page">
-    <header class="oidc-header"><strong>market</strong><button class="text-btn" @click="navigate('/console')"><ArrowLeft :size="16" />返回工作台</button></header>
+    <header class="oidc-header">
+      <img v-if="brand.logo" class="brand-lockup" :src="brand.logo.lockup" :alt="brand.name" width="878" height="240" />
+      <strong v-else>market</strong>
+      <button class="text-btn" @click="navigate('/console')"><ArrowLeft :size="16" />返回工作台</button>
+    </header>
     <section class="oidc-consent" aria-labelledby="oidc-title">
       <ShieldCheck class="oidc-mark" :size="30" /><h1 id="oidc-title">应用访问授权</h1>
       <p v-if="!requestId" class="error-text" role="alert">授权请求无效，请从应用重新发起</p>

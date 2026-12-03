@@ -55,7 +55,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", outside));
 
 <style>
 .account-menu-item { display:flex; align-items:center; gap:9px; width:100%; padding:9px 12px; border:0; border-radius:4px; background:transparent; color:#4e5969; font-size:13px; line-height:20px; text-align:left; }
-.account-menu-item:hover,.account-menu-item:focus-visible { background:#fff0e6; color:#c64c00; }
+.account-menu-item:hover,.account-menu-item:focus-visible { background:var(--brand-soft); color:var(--brand-control-text); }
 </style>
 <style scoped>
 .account-menu { position:relative; min-width:0; }

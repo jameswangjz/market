@@ -1,0 +1,151 @@
+:root {
+  --brand-primary-rgb: 255 106 0;
+  --brand-primary: rgb(var(--brand-primary-rgb));
+  --brand-primary-hover: #e65c00;
+  --brand-ink: #d84d00;
+  --brand-control-text: #c64c00;
+  --brand-soft: #fff0e6;
+  --brand-surface: #fffaf7;
+  --brand-art-text: #ff9d62;
+}
+
+:root[data-brand="ccteg"] {
+  color-scheme: light;
+  --brand-primary-rgb: 0 94 174;
+  --brand-primary-hover: #004098;
+  --brand-ink: #00447d;
+  --brand-control-text: #00447d;
+  --brand-soft: #e9f3fb;
+  --brand-surface: #f4f9fd;
+  --brand-art-text: #b7e9fd;
+  --brand-sidebar: #00447d;
+  --brand-sidebar-hover: #005a9e;
+  --brand-sidebar-line: #003a6a;
+  --brand-sidebar-text: #e6eef6;
+  --brand-sidebar-muted: #c8d8e7;
+  --brand-highlight: #00a5e3;
+}
+
+.brand-lockup {
+  display: block;
+  width: 170px;
+  max-width: 100%;
+  height: auto;
+}
+
+[data-brand="ccteg"] .login-art {
+  background:
+    linear-gradient(125deg, #003462bf, #00447d5c),
+    var(--brand-sidebar) url('./assets/brands/ccteg/login-art.svg') center / cover no-repeat;
+}
+
+[data-brand="ccteg"] .login-art h1 {
+  font-size: clamp(36px, 4vw, 60px);
+  line-height: 1.16;
+  letter-spacing: 0;
+}
+
+[data-brand="ccteg"] .login-art .eyebrow {
+  color: var(--brand-sidebar-text);
+}
+
+[data-brand="ccteg"] .login-card .brand-lockup {
+  width: 205px;
+  margin-bottom: 22px;
+}
+
+[data-brand="ccteg"] .sidebar {
+  background: var(--brand-sidebar);
+  border-color: var(--brand-sidebar-line);
+  color: var(--brand-sidebar-text);
+}
+
+[data-brand="ccteg"] .sidebar .brand-copy small,
+[data-brand="ccteg"] .sidebar .workspace-copy small {
+  color: var(--brand-sidebar-muted);
+}
+
+[data-brand="ccteg"] .sidebar .brand-mark {
+  background: var(--brand-primary);
+  box-shadow: none;
+  flex: 0 0 auto;
+}
+
+.brand-mark img {
+  display: block;
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+
+[data-brand="ccteg"] .sidebar .workspace-switch {
+  background: #ffffff12;
+  border-color: #ffffff28;
+}
+
+[data-brand="ccteg"] .sidebar .nav-item {
+  color: var(--brand-sidebar-text);
+}
+
+[data-brand="ccteg"] .sidebar .nav-item:hover {
+  color: #fff;
+  background: var(--brand-sidebar-hover);
+}
+
+[data-brand="ccteg"] .sidebar .nav-item.active {
+  color: #fff;
+  background: var(--brand-primary);
+  box-shadow: inset 3px 0 var(--brand-highlight);
+}
+
+[data-brand="ccteg"] .sidebar .nav-badge {
+  background: #fff;
+  color: var(--brand-ink);
+}
+
+[data-brand="ccteg"] .sidebar :focus-visible {
+  outline-color: #b7e9fd;
+}
+
+.topbar .brand-system-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--brand-ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-brand="ccteg"] .store-brand .brand-lockup,
+[data-brand="ccteg"] .oidc-header .brand-lockup {
+  width: clamp(115px, 25vw, 170px);
+}
+
+[data-brand="ccteg"] .store-brand .store-brand-label {
+  border-left: 1px solid #dce7ef;
+  padding-left: 12px;
+  color: var(--brand-ink);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  [data-brand="ccteg"] .store-brand .store-brand-label {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar .brand-system-name {
+    flex-basis: 0;
+    font-size: 12px;
+    text-align: left;
+  }
+
+  [data-brand="ccteg"] .topbar .account-menu {
+    flex-shrink: 0;
+  }
+}

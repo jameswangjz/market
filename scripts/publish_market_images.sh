@@ -56,7 +56,7 @@ publish_oci() {
 }
 
 build market-api backend backend Dockerfile
-build market-web frontend frontend Dockerfile
+build market-web frontend frontend Dockerfile --opt "build-arg:VITE_BRAND=${VITE_BRAND:-default}"
 build market-gateway gateway gateway Dockerfile
 build market-mock-api mock-api mock-api Dockerfile
 build market-mock-saas mock-saas mock-saas Dockerfile

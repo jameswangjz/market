@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import axios from "axios";
+import { brand } from "./brand.js";
 import ConnectorEnrollment from "./ConnectorEnrollment.vue";
 import { connectorAccess } from "./connectorEnrollment.js";
 import ConnectorResourceSettings from "./ConnectorResourceSettings.vue";
@@ -2896,18 +2897,25 @@ onUnmounted(() => {
   <ActionDialog :dialog="actionDialog" @submit="dialogs.submit" @cancel="dialogs.cancel" />
   <div v-if="!user" class="login-shell">
     <div class="login-art">
-      <div class="eyebrow">MARKET OPERATIONS</div>
-      <h1>让数据产品<br /><span>持续流通和增值</span></h1>
-      <p>从产品登记到订单履约，再到清算审计，一处掌握平台运营闭环。</p>
-      <div class="login-metric">
-        <strong>8</strong><span>核心业务域<br />统一运营</span>
-      </div>
+      <template v-if="brand.logo">
+        <div class="eyebrow">{{ brand.name }}</div>
+        <h1>数据集运营<br /><span>服务管理平台</span></h1>
+      </template>
+      <template v-else>
+        <div class="eyebrow">MARKET OPERATIONS</div>
+        <h1>让数据产品<br /><span>持续流通和增值</span></h1>
+        <p>从产品登记到订单履约，再到清算审计，一处掌握平台运营闭环。</p>
+        <div class="login-metric">
+          <strong>8</strong><span>核心业务域<br />统一运营</span>
+        </div>
+      </template>
     </div>
     <form
       class="login-card"
       @submit.prevent="registerMode ? register() : login()"
     >
-      <div class="brand-mark">M</div>
+      <img v-if="brand.logo" class="brand-lockup" :src="brand.logo.lockup" :alt="brand.name" width="878" height="240" />
+      <div v-else class="brand-mark">M</div>
       <div class="eyebrow">
         {{ registerMode ? "注册数据基础设施账户" : "工作台登录" }}
       </div>
@@ -2984,9 +2992,9 @@ onUnmounted(() => {
   <div v-else class="app-shell">
     <aside class="sidebar" :class="{ collapsed, open: mobileOpen }">
       <div class="brand">
-        <div class="brand-mark">M</div>
+        <div class="brand-mark"><img v-if="brand.logo" :src="brand.logo.knockout" :alt="collapsed ? brand.name : ''" /><template v-else>M</template></div>
         <div v-if="!collapsed" class="brand-copy">
-          <strong>market</strong><small>运营服务管理平台</small>
+          <strong>{{ brand.name }}</strong><small>运营服务管理平台</small>
         </div>
       </div>
       <div class="workspace-switch">
@@ -3054,6 +3062,7 @@ onUnmounted(() => {
             nav.find((x) => x.key === activeView)?.label
           }}</strong>
         </div>
+        <strong v-if="brand.logo" class="brand-system-name" :title="brand.title">{{ brand.title }}</strong>
         <div class="top-actions">
           <div v-if="!['products', 'orders', 'delivery', 'gateway'].includes(activeView)" class="search-box">
             <Search :size="16" /><input
@@ -5679,7 +5688,7 @@ fieldset.version-row { margin: 0; min-width: 0; border: 0; border-top: 1px solid
 .version-change-modal .version-change-confirm { display: flex; flex-direction: row; align-items: flex-start; gap: 8px; font-size: 13px; }
 .version-change-modal .version-change-confirm input { width: 16px; height: 16px; flex-shrink: 0; margin: 2px 0 0; }
 .version-change-quote-action { margin-top: 16px; }
-.application-address-toggle input { width: 16px !important; height: 16px; padding: 0 !important; margin: 0; flex: 0 0 16px; accent-color: #ff6a00; }
+.application-address-toggle input { width: 16px !important; height: 16px; padding: 0 !important; margin: 0; flex: 0 0 16px; accent-color: var(--brand-primary); }
 .version-change-summary, .version-change-segment { margin-top: 20px; padding-top: 16px; border-top: 1px solid #e5e6eb; }
 .version-change-segment h3 { margin: 0; font-size: 14px; }
 .version-change-segment h3 small { display: block; margin-top: 6px; color: #86909c; font-size: 12px; font-weight: 400; }

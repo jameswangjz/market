@@ -46,6 +46,7 @@ jobs:
         shell: bash
         env:
           MARKET_PUBLISH_OCI: '1'
+          VITE_BRAND: ${{ vars.VITE_BRAND }}
           HARBOR_REGISTRY: ${{ vars.HARBOR_REGISTRY }}
           HARBOR_PROJECT: ${{ vars.HARBOR_PROJECT }}
           HARBOR_USERNAME: ${{ secrets.HARBOR_USERNAME }}

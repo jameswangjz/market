@@ -36,7 +36,7 @@ if command -v nerdctl >/dev/null 2>&1; then
   # Kubernetes uses containerd's k8s.io namespace, and every local image gets
   # the immutable timestamp/SHA tag used by this deployment.
   nerdctl --namespace k8s.io build -t "market-api:${IMAGE_TAG}" -f backend/Dockerfile backend
-  nerdctl --namespace k8s.io build -t "market-web:${IMAGE_TAG}" -f frontend/Dockerfile frontend
+  nerdctl --namespace k8s.io build --build-arg "VITE_BRAND=${VITE_BRAND:-default}" -t "market-web:${IMAGE_TAG}" -f frontend/Dockerfile frontend
   nerdctl --namespace k8s.io build -t "market-gateway:${IMAGE_TAG}" -f gateway/Dockerfile gateway
   nerdctl --namespace k8s.io build -t "market-mock-saas:${IMAGE_TAG}" -f mock-saas/Dockerfile mock-saas
   nerdctl --namespace k8s.io build -t "market-mock-api:${IMAGE_TAG}" -f mock-api/Dockerfile mock-api

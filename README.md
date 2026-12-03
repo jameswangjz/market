@@ -18,6 +18,17 @@ npm run dev
 
 开发环境演示账号：`admin@market.local` / `Admin123!`
 
+## 天地奔牛品牌
+
+构建前端时设置 `VITE_BRAND=ccteg`，启用天地奔牛标识、蓝色工作台和登录页。省略参数时使用默认 Market 品牌。
+
+```bash
+cd frontend
+VITE_BRAND=ccteg npm run build
+```
+
+镜像构建可传入 `--build-arg VITE_BRAND=ccteg`。Forgejo 自动发布从仓库 Actions 变量 `VITE_BRAND` 获取品牌。本地 Kubernetes 部署使用 `VITE_BRAND=ccteg bash scripts/deploy.sh`。切换已部署站点的品牌时，需要重新构建和发布 Web 镜像。
+
 ## Kubernetes
 
 [K8S2 无人值守发布部署手册](<docs/06 Market K8S2 无人值守发布部署-20261120113740.md>)
